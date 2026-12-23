@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-all:
+    name: Build & Test All Subprojects
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: web_sim/package-lock.json
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify sample CAD GLB assets (with python3 -O)
+        run: |
+          python3 -O scripts/generate_sample_glb.py --check docs/assets/sample-maxswerve-cad.glb
+          python3 -O scripts/generate_sample_glb.py --check unity_sim/Assets/Models/CAD/RobotVisual.glb
+
+      - name: Run full test & build suite
+        run: ./scripts/test-all.sh

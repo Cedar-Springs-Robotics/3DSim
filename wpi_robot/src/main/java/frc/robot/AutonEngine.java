@@ -103,12 +103,13 @@ public class AutonEngine {
 
     private static final Map<String, AutonRoutine> kRoutines = buildRoutines();
 
-    private String m_selectedRoutineId = kRoutineTwoPieceCenter;
-    private AutonRoutine m_activeRoutine = null;
+    private String m_selectedAuton = kRoutineTwoPieceCenter;
+    private AutonRoutine m_activeAuton = null;
     private int m_stepIndex = 0;
     private double m_stepElapsedSeconds = 0.0;
     private boolean m_actionTriggeredInStep = false;
     private boolean m_completed = false;
+    private boolean m_aborted = false;
     private String m_currentStepLabel = "Standby";
 
     private static Map<String, AutonRoutine> buildRoutines() {
@@ -198,11 +199,21 @@ public class AutonEngine {
     }
 
     public String getSelectedRoutineId() {
-        return m_selectedRoutineId;
+        return m_selectedAuton;
+    }
+
+    /**
+     * Returns the actively running (or just completed) routine ID so changing {@code /sim/auton/selected}
+     * mid-run does not corrupt the displayed active routine label; falls back to the selected routine
+     * when idle.
+     */
+    public String getActiveRoutineId() {
+        return m_activeAuton != null ? m_activeAuton.id : m_selectedAuton;
     }
 
     /**
      * Updates the selected autonomous routine if the given ID matches a known routine.
+     * Does not mutate an already running {@code m_activeAuton}.
      */
     public boolean selectRoutine(String routineId) {
         if (routineId == null || routineId.isBlank()) {
@@ -210,7 +221,7 @@ public class AutonEngine {
         }
         String normalized = routineId.trim().toLowerCase();
         if (kRoutines.containsKey(normalized)) {
-            m_selectedRoutineId = normalized;
+            m_selectedAuton = normalized;
             return true;
         }
         return false;
@@ -218,46 +229,65 @@ public class AutonEngine {
 
     /**
      * Starts the currently selected autonomous routine, resetting the robot pose to the routine's
-     * starting pose and configuring preloaded Note state on the MatchScoringEngine.
+     * starting pose and configuring preloaded Note state and start X on the MatchScoringEngine.
      */
     public void startSelected(SwerveSim swerveSim, MatchScoringEngine matchEngine) {
-        AutonRoutine routine = kRoutines.get(m_selectedRoutineId);
+        AutonRoutine routine = kRoutines.get(m_selectedAuton);
         if (routine == null) {
             routine = kRoutines.get(kRoutineMobility);
         }
-        m_activeRoutine = routine;
+        m_activeAuton = routine;
         m_stepIndex = 0;
         m_stepElapsedSeconds = 0.0;
         m_actionTriggeredInStep = false;
         m_completed = false;
+        m_aborted = false;
 
         if (swerveSim != null) {
             swerveSim.resetPose(routine.startPose);
         }
         if (matchEngine != null) {
+            matchEngine.setAutonStartX(routine.startPose.getX());
             matchEngine.setHasGamePiece(routine.preloadNote);
         }
         m_currentStepLabel = routine.steps.isEmpty() ? "Complete" : routine.steps.get(0).label;
     }
 
     /**
+     * Marks the autonomous period finished (e.g. when a standalone 15 s AUTON expires into FINISHED),
+     * preserving {@code "Complete"} (or an abort label) and the active routine ID rather than
+     * overwriting with {@code "Standby"}.
+     */
+    public void finish() {
+        m_completed = true;
+        if (!m_aborted) {
+            m_currentStepLabel = "Complete";
+        }
+    }
+
+    /**
      * Stops any active autonomous execution and returns step text to Standby.
      */
     public void stop() {
-        m_activeRoutine = null;
+        m_activeAuton = null;
         m_stepIndex = 0;
         m_stepElapsedSeconds = 0.0;
         m_actionTriggeredInStep = false;
         m_completed = false;
+        m_aborted = false;
         m_currentStepLabel = "Standby";
     }
 
     public boolean isRunning() {
-        return m_activeRoutine != null && !m_completed;
+        return m_activeAuton != null && !m_completed;
     }
 
     public boolean isCompleted() {
         return m_completed;
+    }
+
+    public boolean isAborted() {
+        return m_aborted;
     }
 
     public String getCurrentStepLabel() {
@@ -273,19 +303,29 @@ public class AutonEngine {
      * @return field-relative ChassisSpeeds (vx, vy, omega) to command the swerve drivetrain
      */
     public ChassisSpeeds step(Pose2d currentPose, MatchScoringEngine matchEngine, double dt) {
-        if (m_activeRoutine == null || m_completed) {
+        if (m_activeAuton == null || m_completed) {
+            return new ChassisSpeeds(0.0, 0.0, 0.0);
+        }
+        if (!Double.isFinite(dt) || dt <= 0.0) {
+            return new ChassisSpeeds(0.0, 0.0, 0.0);
+        }
+        if (currentPose == null
+                || !Double.isFinite(currentPose.getX())
+                || !Double.isFinite(currentPose.getY())
+                || currentPose.getRotation() == null
+                || !Double.isFinite(currentPose.getRotation().getRadians())) {
             return new ChassisSpeeds(0.0, 0.0, 0.0);
         }
 
-        if (m_stepIndex >= m_activeRoutine.steps.size()) {
+        if (m_stepIndex >= m_activeAuton.steps.size()) {
             m_completed = true;
             m_currentStepLabel = "Complete";
             return new ChassisSpeeds(0.0, 0.0, 0.0);
         }
 
-        AutonStep currentStep = m_activeRoutine.steps.get(m_stepIndex);
+        AutonStep currentStep = m_activeAuton.steps.get(m_stepIndex);
         m_currentStepLabel = currentStep.label;
-        m_stepElapsedSeconds += Math.max(0.0, dt);
+        m_stepElapsedSeconds += dt;
 
         if (currentStep.kind == StepKind.DRIVE_TO) {
             Pose2d target = currentStep.targetPose;
@@ -300,8 +340,14 @@ public class AutonEngine {
             boolean headingArrived = Math.abs(dTheta) <= Units.degreesToRadians(kDefaultHeadingToleranceDeg);
             boolean timedOut = m_stepElapsedSeconds >= kStepTimeoutSeconds;
 
-            if ((posArrived && headingArrived) || timedOut) {
+            if (posArrived && headingArrived) {
                 advanceStep();
+                return new ChassisSpeeds(0.0, 0.0, 0.0);
+            }
+            if (timedOut) {
+                m_aborted = true;
+                m_completed = true;
+                m_currentStepLabel = "Aborted: " + currentStep.label + " (timeout)";
                 return new ChassisSpeeds(0.0, 0.0, 0.0);
             }
 
@@ -346,11 +392,11 @@ public class AutonEngine {
         m_stepIndex++;
         m_stepElapsedSeconds = 0.0;
         m_actionTriggeredInStep = false;
-        if (m_activeRoutine == null || m_stepIndex >= m_activeRoutine.steps.size()) {
+        if (m_activeAuton == null || m_stepIndex >= m_activeAuton.steps.size()) {
             m_completed = true;
             m_currentStepLabel = "Complete";
         } else {
-            m_currentStepLabel = m_activeRoutine.steps.get(m_stepIndex).label;
+            m_currentStepLabel = m_activeAuton.steps.get(m_stepIndex).label;
         }
     }
 }

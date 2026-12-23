@@ -31,9 +31,18 @@ public class SwerveModuleSim {
         double maxDriveAccelMetersPerSecSq,
         double maxSteerRateRadPerSec
     ) {
-        m_maxSpeedMetersPerSec = maxSpeedMetersPerSec;
-        m_maxDriveAccelMetersPerSecSq = maxDriveAccelMetersPerSecSq;
-        m_maxSteerRateRadPerSec = maxSteerRateRadPerSec;
+        m_maxSpeedMetersPerSec = sanitizePositiveFinite(
+            maxSpeedMetersPerSec,
+            Constants.Swerve.kMaxSpeedMetersPerSecond
+        );
+        m_maxDriveAccelMetersPerSecSq = sanitizePositiveFinite(
+            maxDriveAccelMetersPerSecSq,
+            Constants.Swerve.kMaxDriveAccelMetersPerSecSq
+        );
+        m_maxSteerRateRadPerSec = sanitizePositiveFinite(
+            maxSteerRateRadPerSec,
+            Constants.Swerve.kMaxSteerRateRadPerSec
+        );
     }
 
     /**
@@ -44,22 +53,29 @@ public class SwerveModuleSim {
      * @return the resulting actual module state after steering and acceleration dynamics
      */
     public SwerveModuleState update(SwerveModuleState desiredState, double dt) {
-        if (dt <= 0.0) {
+        if (!Double.isFinite(dt) || dt <= 0.0 || desiredState == null) {
             return getState();
         }
+
+        double desiredSpeed = Double.isFinite(desiredState.speedMetersPerSecond)
+            ? desiredState.speedMetersPerSecond
+            : 0.0;
+        double desiredAngleRad = (desiredState.angle != null && Double.isFinite(desiredState.angle.getRadians()))
+            ? desiredState.angle.getRadians()
+            : m_angleRad;
 
         Rotation2d currentAngle = Rotation2d.fromRadians(m_angleRad);
 
         // Hold current azimuth when commanded speed is effectively zero (prevents wheel snap-back).
         double targetSpeed;
         double targetAngleRad;
-        if (Math.abs(desiredState.speedMetersPerSecond) < Constants.Swerve.kModuleHoldSpeedThresholdMetersPerSec) {
+        if (Math.abs(desiredSpeed) < Constants.Swerve.kModuleHoldSpeedThresholdMetersPerSec) {
             targetSpeed = 0.0;
             targetAngleRad = m_angleRad;
         } else {
             SwerveModuleState optimized = new SwerveModuleState(
-                desiredState.speedMetersPerSecond,
-                desiredState.angle
+                desiredSpeed,
+                Rotation2d.fromRadians(desiredAngleRad)
             );
             optimized.optimize(currentAngle);
             optimized.cosineScale(currentAngle);
@@ -94,9 +110,26 @@ public class SwerveModuleSim {
     }
 
     /**
-     * Advances the module simulation with steering strictly locked to {@code lockedAngleRad}
-     * (no 180-degree optimization flip and no zero-speed hold on previous angles).
-     * Used for Arcade and Tank differential drive modes on the MAXSwerve chassis.
+     * Normalizes this module's {@code (angle, speed)} representation into {@code (-90 deg, +90 deg]}
+     * relative to {@code lockedAngleRad} by flipping {@code angle += pi, speed = -speed} whenever
+     * the module is pointing more than 90 degrees away. This preserves the exact physical wheel
+     * velocity vector while preventing an instant velocity reversal when transitioning from
+     * optimized Swerve ({@code +/-180 deg, -v}) to differential Arcade/Tank mode.
+     */
+    public void normalizeForLockedAngle(double lockedAngleRad) {
+        double targetAngleRad = Double.isFinite(lockedAngleRad) ? MathUtil.angleModulus(lockedAngleRad) : 0.0;
+        double relativeAngle = MathUtil.angleModulus(m_angleRad - targetAngleRad);
+        if (relativeAngle > Math.PI / 2.0 || relativeAngle <= -Math.PI / 2.0) {
+            m_angleRad = MathUtil.angleModulus(m_angleRad + Math.PI);
+            m_speedMetersPerSec = -m_speedMetersPerSec;
+        }
+    }
+
+    /**
+     * Advances the module simulation with steering strictly locked to {@code lockedAngleRad}.
+     * Normalizes {@code (angle, speed)} into {@code (-90 deg, +90 deg]} relative to {@code lockedAngleRad}
+     * and cosine-scales target wheel speed while slewing toward {@code lockedAngleRad}, ensuring
+     * continuous velocity when switching from Swerve to Arcade/Tank mode.
      *
      * @param targetSpeedMetersPerSec desired signed wheel velocity (m/s)
      * @param lockedAngleRad fixed target azimuth angle in radians (e.g. 0.0 for straight ahead)
@@ -108,18 +141,26 @@ public class SwerveModuleSim {
         double lockedAngleRad,
         double dt
     ) {
-        if (dt <= 0.0) {
+        if (!Double.isFinite(dt) || dt <= 0.0) {
             return getState();
         }
 
-        double targetAngleRad = MathUtil.angleModulus(lockedAngleRad);
+        double safeTargetSpeed = Double.isFinite(targetSpeedMetersPerSec) ? targetSpeedMetersPerSec : 0.0;
+        double targetAngleRad = Double.isFinite(lockedAngleRad) ? MathUtil.angleModulus(lockedAngleRad) : 0.0;
+
+        // Preserve physical velocity direction if module entered from optimized Swerve (+/-180 deg, -v)
+        normalizeForLockedAngle(targetAngleRad);
+
         double angleError = MathUtil.angleModulus(targetAngleRad - m_angleRad);
         double maxSteerStep = m_maxSteerRateRadPerSec * dt;
         double steerStep = MathUtil.clamp(angleError, -maxSteerStep, maxSteerStep);
         m_angleRad = MathUtil.angleModulus(m_angleRad + steerStep);
 
+        // Cosine-scale desired drive speed while slewing toward the locked azimuth
+        double remainingError = MathUtil.angleModulus(targetAngleRad - m_angleRad);
+        double cosineScale = Math.max(0.0, Math.cos(remainingError));
         double clampedTargetSpeed = MathUtil.clamp(
-            targetSpeedMetersPerSec,
+            safeTargetSpeed * cosineScale,
             -m_maxSpeedMetersPerSec,
             m_maxSpeedMetersPerSec
         );
@@ -135,6 +176,10 @@ public class SwerveModuleSim {
         m_distanceMeters += m_speedMetersPerSec * dt;
 
         return getState();
+    }
+
+    private static double sanitizePositiveFinite(double value, double fallback) {
+        return Double.isFinite(value) && value > 0.0 ? value : fallback;
     }
 
     public void setMaxSpeedMetersPerSec(double maxSpeedMetersPerSec) {

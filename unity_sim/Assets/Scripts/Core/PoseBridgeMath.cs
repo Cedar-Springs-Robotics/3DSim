@@ -38,7 +38,7 @@ namespace FrcSim.Core
             (-0.35, -0.35)  // 3: Back-Right
         };
 
-        public static SimVector3[] GetDefaultModuleLocationsUnity(double mountHeightY = 0.0508)
+        public static SimVector3[] GetDefaultModuleLocationsUnity(double mountHeightY = AxisConverterCore.DefaultWheelRadiusMeters)
         {
             var result = new SimVector3[DefaultModuleLocationsWpi.Length];
             for (int i = 0; i < DefaultModuleLocationsWpi.Length; i++)
@@ -67,16 +67,16 @@ namespace FrcSim.Core
             float interpSpeed,
             float dtSeconds)
         {
-            if (dtSeconds <= 0f)
+            if (float.IsNaN(dtSeconds) || float.IsInfinity(dtSeconds) || dtSeconds <= 0f)
             {
                 return (currentPosition, currentYawDegrees);
             }
 
-            float alpha = interpSpeed <= 0f
+            float alpha = (float.IsNaN(interpSpeed) || float.IsInfinity(interpSpeed) || interpSpeed <= 0f)
                 ? 1f
                 : (float)(1.0 - Math.Exp(-(double)interpSpeed * dtSeconds));
 
-            if (alpha < 0f) alpha = 0f;
+            if (float.IsNaN(alpha) || alpha < 0f) alpha = 0f;
             if (alpha > 1f) alpha = 1f;
 
             SimVector3 nextPos = SimVector3.Lerp(currentPosition, target.UnityPosition, alpha);
@@ -110,7 +110,10 @@ namespace FrcSim.Core
             float fixedDtSeconds,
             float maxSpeedMetersPerSec = 6.0f)
         {
-            if (fixedDtSeconds <= 0f) return SimVector3.Zero;
+            if (float.IsNaN(fixedDtSeconds) || float.IsInfinity(fixedDtSeconds) || fixedDtSeconds <= 0f)
+                return SimVector3.Zero;
+            if (float.IsNaN(maxSpeedMetersPerSec) || float.IsInfinity(maxSpeedMetersPerSec) || maxSpeedMetersPerSec <= 0f)
+                return SimVector3.Zero;
 
             var delta = new SimVector3(
                 target.UnityPosition.X - currentBodyPosition.X,
@@ -119,6 +122,10 @@ namespace FrcSim.Core
 
             SimVector3 vel = delta / fixedDtSeconds;
             float speed = vel.Magnitude;
+            if (float.IsNaN(speed) || float.IsInfinity(speed))
+            {
+                return SimVector3.Zero;
+            }
             if (speed > maxSpeedMetersPerSec && speed > 1e-6f)
             {
                 vel = vel * (maxSpeedMetersPerSec / speed);

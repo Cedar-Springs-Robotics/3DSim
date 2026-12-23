@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { wpiHeadingToThreeYawRad, wpiToThree } from '../core/axisConverter';
-import type { Vec3 } from '../core/types';
+import type { GhostPose, Vec3 } from '../core/types';
+import { disposeObject3DResources } from '../scene/cadLoader';
 import type { ScenarioDefinition } from './scenarios';
 import type { TrainingStateSnapshot } from './trainingManager';
 
@@ -115,6 +116,8 @@ function createScoringZoneFloorTexture(label: string): THREE.CanvasTexture {
  */
 export class TrainingVisuals {
   public readonly root = new THREE.Group();
+  private ghostGroup: THREE.Group;
+  private ghostMat: THREE.MeshStandardMaterial;
   private gates: GateVisual[] = [];
   private docks: DockVisual[] = [];
   private targetPieces = new Map<string, TargetPieceVisual>();
@@ -125,22 +128,113 @@ export class TrainingVisuals {
   constructor(scene: THREE.Scene) {
     this.root.name = 'Training_Scenario_Props';
     scene.add(this.root);
+
+    const ghost = this.buildGhostRobotMesh();
+    this.ghostGroup = ghost.group;
+    this.ghostMat = ghost.shellMat;
+    this.ghostGroup.visible = false;
+    scene.add(this.ghostGroup);
+  }
+
+  private buildGhostRobotMesh(): { group: THREE.Group; shellMat: THREE.MeshStandardMaterial } {
+    const group = new THREE.Group();
+    group.name = 'Training_PB_Ghost_Robot';
+
+    const shellMat = new THREE.MeshStandardMaterial({
+      color: '#22d3ee',
+      emissive: '#06b6d4',
+      emissiveIntensity: 1.45,
+      transparent: true,
+      opacity: 0.36,
+      roughness: 0.25,
+      metalness: 0.1,
+      depthWrite: false,
+    });
+    const edgeMat = new THREE.MeshBasicMaterial({
+      color: '#67e8f9',
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+
+    // Translucent cyan bumper frame matching exact 0.86m MAXSwerve footprint
+    const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.125, 0.86), shellMat);
+    bumper.position.y = 0.145;
+    group.add(bumper);
+
+    // Translucent upper chassis silhouette
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.18, 0.62), shellMat);
+    deck.position.y = 0.28;
+    group.add(deck);
+
+    // Mast outline so ghost silhouette reads clearly from alliance station POVs
+    const mast = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.4, 0.44), shellMat);
+    mast.position.set(-0.06, 0.44, 0);
+    group.add(mast);
+
+    // Bright cyan directional heading chevron on top deck (+X forward)
+    const arrowShape = new THREE.Shape();
+    arrowShape.moveTo(0.24, 0);
+    arrowShape.lineTo(0.02, 0.16);
+    arrowShape.lineTo(0.02, 0.065);
+    arrowShape.lineTo(-0.16, 0.065);
+    arrowShape.lineTo(-0.16, -0.065);
+    arrowShape.lineTo(0.02, -0.065);
+    arrowShape.lineTo(0.02, -0.16);
+    arrowShape.closePath();
+
+    const arrow = new THREE.Mesh(new THREE.ShapeGeometry(arrowShape), edgeMat);
+    arrow.rotation.x = -Math.PI / 2;
+    arrow.position.set(0.06, 0.38, 0);
+    group.add(arrow);
+
+    return { group, shellMat };
+  }
+
+  public updateGhost(pose: GhostPose | null): void {
+    if (!pose) {
+      this.ghostGroup.visible = false;
+      return;
+    }
+    const threePos = wpiToThree(pose.x, pose.y, 0);
+    this.ghostGroup.visible = true;
+    this.ghostGroup.position.set(threePos.x, 0, threePos.z);
+    this.ghostGroup.rotation.y = wpiHeadingToThreeYawRad(pose.headingDeg);
+    const pulse = 0.5 + 0.5 * Math.sin(this.animTimeSec * 4.5);
+    this.ghostMat.opacity = 0.3 + pulse * 0.14;
   }
 
   public clear(): void {
-    // Recursively dispose geometries, materials, and textures owned by training props
+    // Deduplicate geometries, materials, and textures so shared materials are never double-disposed,
+    // and explicitly dispose both dock progress materials (one may be detached from meshes!)
+    const extraMats = new Set<THREE.Material>();
+    for (const dv of this.docks) {
+      extraMats.add(dv.progressActiveMat);
+      extraMats.add(dv.progressIdleMat);
+    }
+
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>(extraMats);
+    const textures = new Set<THREE.Texture>();
+
     this.root.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
-        obj.geometry.dispose();
+        geometries.add(obj.geometry);
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         for (const m of mats) {
+          if (!m) continue;
+          materials.add(m);
           if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshBasicMaterial) {
-            m.map?.dispose();
+            if (m.map) textures.add(m.map);
           }
-          m.dispose();
         }
       }
     });
+
+    for (const tex of textures) tex.dispose();
+    for (const mat of materials) mat.dispose();
+    for (const geo of geometries) geo.dispose();
+
     this.root.clear();
     this.gates = [];
     this.docks = [];
@@ -148,6 +242,14 @@ export class TrainingVisuals {
     this.defenders.clear();
     this.zoneBeacons = [];
     this.animTimeSec = 0;
+    this.ghostGroup.visible = false;
+  }
+
+  public dispose(): void {
+    this.clear();
+    disposeObject3DResources(this.ghostGroup);
+    this.ghostGroup.parent?.remove(this.ghostGroup);
+    this.root.parent?.remove(this.root);
   }
 
   public buildForScenario(def: ScenarioDefinition | null): void {
@@ -179,6 +281,9 @@ export class TrainingVisuals {
         transparent: true,
         opacity: 0.55,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       });
 
       // Floor target halo ring
@@ -245,6 +350,9 @@ export class TrainingVisuals {
         transparent: true,
         opacity: 0.24,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       });
 
       const arrowMat = new THREE.MeshStandardMaterial({
@@ -254,6 +362,9 @@ export class TrainingVisuals {
         roughness: 0.2,
         transparent: true,
         opacity: 0.95,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       });
 
       // Translucent docking bay interior (0.94m x 0.94m matches bumper envelope)
@@ -297,6 +408,9 @@ export class TrainingVisuals {
         emissive: '#22c55e',
         emissiveIntensity: 2.0,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       });
       const progressIdleMat = new THREE.MeshStandardMaterial({
         color: '#334155',
@@ -305,6 +419,9 @@ export class TrainingVisuals {
         transparent: true,
         opacity: 0.45,
         side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       });
 
       const segCount = 32;
@@ -380,6 +497,9 @@ export class TrainingVisuals {
           transparent: true,
           opacity: 0.55,
           side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         }),
       );
       hazardRing.rotation.x = -Math.PI / 2;
@@ -408,6 +528,9 @@ export class TrainingVisuals {
           transparent: true,
           opacity: 0.92,
           side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: -2,
+          polygonOffsetUnits: -2,
         }),
       );
       zonePlane.rotation.x = -Math.PI / 2;

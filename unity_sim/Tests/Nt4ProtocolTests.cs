@@ -99,6 +99,113 @@ namespace FrcSim.Tests
             Uri envUrl = Nt4Protocol.BuildWebSocketUri(envLookup: key =>
                 key == "NT4_URL" ? "ws://127.0.0.1:5899/nt/custom" : null);
             Assert.Equal("ws://127.0.0.1:5899/nt/custom", envUrl.ToString());
+
+            Uri wssUrl = Nt4Protocol.BuildWebSocketUri(urlOverride: "wss://sim.example.org:8443/nt/secure", envLookup: _ => null);
+            Assert.Equal("wss://sim.example.org:8443/nt/secure", wssUrl.ToString());
+        }
+
+        [Theory]
+        [InlineData("http://127.0.0.1:5810/nt/bad")]
+        [InlineData("javascript:alert(1)")]
+        [InlineData("not a valid uri at all")]
+        [InlineData("ws://127.0.0.1:0/nt/bad")]
+        [InlineData("ws://127.0.0.1:99999/nt/bad")]
+        public void BuildWebSocketUri_InvalidUrlOrScheme_ReturnsCleanFallbackWithoutThrowing(string invalidUrl)
+        {
+            Assert.False(Nt4Protocol.TryBuildWebSocketUri(out Uri failed, out string error, urlOverride: invalidUrl, envLookup: _ => null));
+            Assert.Null(failed);
+            Assert.False(string.IsNullOrWhiteSpace(error));
+
+            Uri fallback = Nt4Protocol.BuildWebSocketUri(urlOverride: invalidUrl, envLookup: _ => null);
+            Assert.Equal("ws://127.0.0.1:5810/nt/frc-unity-sim", fallback.ToString());
+        }
+
+        [Theory]
+        [InlineData(-1)]
+        [InlineData(65536)]
+        [InlineData(999999)]
+        public void BuildWebSocketUri_InvalidPort_ReturnsCleanFallback(int badPort)
+        {
+            Assert.False(Nt4Protocol.TryBuildWebSocketUri(out _, out string error, host: "127.0.0.1", port: badPort, envLookup: _ => null));
+            Assert.False(string.IsNullOrWhiteSpace(error));
+
+            Uri fallback = Nt4Protocol.BuildWebSocketUri(host: "127.0.0.1", port: badPort, envLookup: _ => null);
+            Assert.Equal("ws://127.0.0.1:5810/nt/frc-unity-sim", fallback.ToString());
+        }
+
+        [Fact]
+        public void ValueFrame_AsDoubleAndAsLong_RejectNaNAndInfinity()
+        {
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.Double, double.NaN).AsDouble(4.2), 6);
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.Double, double.PositiveInfinity).AsDouble(4.2), 6);
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.Double, double.NegativeInfinity).AsDouble(4.2), 6);
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.Float, float.NaN).AsDouble(4.2), 6);
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.Float, float.PositiveInfinity).AsDouble(4.2), 6);
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.String, "NaN").AsDouble(4.2), 6);
+            Assert.Equal(4.2, new Nt4ValueFrame(1, 0, Nt4TypeCode.String, "Infinity").AsDouble(4.2), 6);
+
+            Assert.Equal(7L, new Nt4ValueFrame(1, 0, Nt4TypeCode.Double, double.NaN).AsLong(7L));
+            Assert.Equal(7L, new Nt4ValueFrame(1, 0, Nt4TypeCode.Double, double.PositiveInfinity).AsLong(7L));
+            Assert.Equal(7L, new Nt4ValueFrame(1, 0, Nt4TypeCode.Float, float.NaN).AsLong(7L));
+            Assert.True(new Nt4ValueFrame(1, 0, Nt4TypeCode.Double, double.NaN).AsBool(true));
+        }
+
+        [Theory]
+        [InlineData(double.NaN)]
+        [InlineData(double.PositiveInfinity)]
+        [InlineData(double.NegativeInfinity)]
+        [InlineData(0.0)]
+        [InlineData(-0.5)]
+        public void BuildSubscribeMessage_NonFiniteOrNonPositivePeriodic_FallsBackToDefault(double badPeriodic)
+        {
+            string json = Nt4Protocol.BuildSubscribeMessage(1, new[] { "/sim/" }, periodicSeconds: badPeriodic);
+            Assert.Contains("\"periodic\":0.02", json);
+            Assert.DoesNotContain("NaN", json);
+            Assert.DoesNotContain("Infinity", json);
+        }
+
+        [Fact]
+        public void DecodeValueFrames_MalformedItemInBatch_DoesNotAbortValidFrames()
+        {
+            byte[] valid1 = Nt4Protocol.EncodeValueFrame(10, 100L, Nt4TypeCode.Double, 3.25);
+            byte[] malformed = MiniMsgPack.Encode(new object[] { "not-an-int", 200L, 1, 9.99 });
+            byte[] valid2 = Nt4Protocol.EncodeValueFrame(11, 300L, Nt4TypeCode.String, "ok");
+
+            byte[] combined = new byte[valid1.Length + malformed.Length + valid2.Length];
+            Buffer.BlockCopy(valid1, 0, combined, 0, valid1.Length);
+            Buffer.BlockCopy(malformed, 0, combined, valid1.Length, malformed.Length);
+            Buffer.BlockCopy(valid2, 0, combined, valid1.Length + malformed.Length, valid2.Length);
+
+            List<Nt4ValueFrame> frames = Nt4Protocol.DecodeValueFrames(combined, 0, combined.Length);
+            Assert.Equal(2, frames.Count);
+            Assert.Equal(10, frames[0].TopicId);
+            Assert.Equal(3.25, frames[0].AsDouble(), 4);
+            Assert.Equal(11, frames[1].TopicId);
+            Assert.Equal("ok", frames[1].AsString());
+        }
+
+        [Fact]
+        public void ParseServerTextMessage_MalformedEntryInBatch_DoesNotAbortValidMessages()
+        {
+            string json =
+                "[{\"method\":\"announce\",\"params\":{\"name\":\"/sim/robot/x\",\"id\":1,\"type\":\"double\"}}," +
+                "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/bad\",\"id\":\"not-an-int\",\"type\":\"double\"}}," +
+                "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/robot/y\",\"id\":2,\"type\":\"double\"}}]";
+
+            List<Nt4ServerMessage> msgs = Nt4Protocol.ParseServerTextMessage(json);
+            Assert.Equal(2, msgs.Count);
+            Assert.Equal("/sim/robot/x", msgs[0].Name);
+            Assert.Equal(1, msgs[0].Id);
+            Assert.Equal("/sim/robot/y", msgs[1].Name);
+            Assert.Equal(2, msgs[1].Id);
+        }
+
+        [Fact]
+        public void ParseServerTextMessage_DeeplyNestedJson_ThrowsFormatException()
+        {
+            int depth = Nt4Protocol.MaxJsonRecursionDepth + 10;
+            string deepJson = new string('[', depth) + "1" + new string(']', depth);
+            Assert.Throws<FormatException>(() => Nt4Protocol.ParseServerTextMessage(deepJson));
         }
     }
 }

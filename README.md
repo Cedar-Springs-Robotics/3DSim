@@ -3,7 +3,7 @@
 A cross-platform first-person FRC simulator built around a single authoritative **WPILib Java MAXSwerve simulation** streaming live 50 Hz telemetry over **NetworkTables 4 (NT4 v4.1 WebSocket)** to two 3D visualizers:
 
 1. **`wpi_robot/` (Java / WPILib)** — Authoritative REV MAXSwerve kinematics, **4 drive modes** (Field/Robot Swerve, Arcade, Tank) + **3 speed profiles**, **4 built-in 50 Hz autonomous routines**, live FRC match & Speaker/Amp scoring engine, and real WPILib NT4/NT3 server (`5810` / `1735`) with zero NI Driver Station required.
-2. **`web_sim/` (Browser — Three.js + Rapier3D)** — Instant-launch 3D arena with all 6 alliance-station POVs, robot-mounted camera, 3D Blue/Red Speakers & Amps with parabolic Note shot arcs, live Match Scoreboard & Auton controls, 6 driver training drills, live `.glb`/`.gltf` CAD import, and **Visual-Only** vs **Physics-Interaction** modes.
+2. **`web_sim/` (Browser — Three.js + Rapier3D)** — Instant-launch 3D arena with all 6 alliance-station POVs, robot-mounted camera, 3D Blue/Red Speakers & Amps with parabolic Note shot arcs, live Match Scoreboard & Auton controls, **Custom Autonomous Path Builder**, **6 driver training drills with Ghost PB Replay**, **2D Field Mini-Map**, **Mobile Touch Controls**, **Gamepad Calibration**, live `.glb`/`.gltf` CAD import, and **Visual-Only** vs **Physics-Interaction** modes.
 3. **`unity_sim/` (Unity 2022.3 LTS — Pure C# NT4)** — Cross-platform Unity project (macOS Apple Silicon, Windows, Linux) using a pure-C# `ClientWebSocket` NT4 v4.1 client (no Windows-only `ntcore.dll`) with matching Multi-Drive, Auton, Scoring & Training cores plus automated `.NET` unit & loopback integration tests.
 
 ---
@@ -45,8 +45,9 @@ A cross-platform first-person FRC simulator built around a single authoritative 
 
 Then open **`http://127.0.0.1:5173`** in your browser. Press `Ctrl+C` in the terminal to stop both processes cleanly.
 
-Optional environment overrides (zero hardcoded LAN IPs):
+Optional environment overrides (zero hardcoded LAN IPs — see [`.env.example`](./.env.example) for all supported variables):
 ```bash
+cp .env.example .env
 NT4_PORT=5810 NT3_PORT=1735 WEB_PORT=5173 ./scripts/start.sh
 ```
 
@@ -56,7 +57,7 @@ NT4_PORT=5810 NT3_PORT=1735 WEB_PORT=5173 ./scripts/start.sh
 ./scripts/test-all.sh
 ```
 
-Runs `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + Vite production build, `unity_sim` `dotnet test`, and `.glb` sample CAD integrity verification.
+Runs toolchain preflight checks (`java` 17+, `node`, `npm`, `dotnet`, `python3`), `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + Vite production build, `unity_sim` `dotnet test`, and `.glb` sample CAD integrity verification for both `docs/assets/sample-maxswerve-cad.glb` and `unity_sim/Assets/Models/CAD/RobotVisual.glb`. The same full suite runs automatically in Forgejo Actions via [`.forgejo/workflows/ci.yml`](./.forgejo/workflows/ci.yml).
 
 ---
 
@@ -66,11 +67,12 @@ Runs `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + V
 |-------------|--------|
 | `W` / `A` / `S` / `D` or Arrow Keys | **Swerve:** translate/strafe · **Arcade:** `W`/`S` throttle + `A`/`D` or `←`/`→` turn · **Tank:** `W`/`S` Left Track + `↑`/`↓` (or `I`/`K`) Right Track (also supports Web Gamepad & WPILib `XboxController(0)`) |
 | `Q` / `E` | Rotate counter-clockwise (CCW) / clockwise (CW) in Swerve modes |
-| Hold `Shift` | **Precision Mode** (`35%` speed scale for tight bumper docking & scoring alignment) |
+| Hold `Shift` | **Precision Mode** (`35%` speed scale: `1.68 m/s` linear, `1.925 rad/s` rotation on Standard profile) for tight bumper docking & scoring alignment |
 | `G` (or HUD selector) | Cycle **Drive Mode** (`Swerve Field` → `Swerve Robot` → `Arcade` → `Tank`) |
-| `M` (or HUD button) | Open / close **Match & Auton** panel (Drive Mode, Speed Profile, 4 Autons, Live Scoreboard) |
+| `M` (or HUD button) | Open / close **Match & Auton** panel (Drive Mode, Speed Profile, 4 Built-in Autons + Custom Path Builder, Live Scoreboard) |
 | `Z` / `X` / `C` / `Space` | **Game Pieces:** `Z` Intake nearest Note · `X` Shoot Speaker · `C` Score Amp · `Space` Smart Action (Intake / Amp / Speaker) |
-| `T` (or HUD button) | Open / close **Training Drills** menu (`web_sim`) or cycle drills (`unity_sim`) |
+| `T` (or HUD button) | Open / close **Training Drills** menu (`web_sim`, with PB Ghost Replay toggle) or cycle drills (`unity_sim`) |
+| `N` (or HUD button) | Toggle **2D Field Mini-Map** overlay (live robot pose, heading arrow, game pieces, scoring zones & active waypoints) |
 | `Enter` | **Restart** the active training drill immediately |
 | `Esc` | **Exit** active training drill and return to Free Practice |
 | `1`, `2`, `3` | **Red Alliance Station POVs** (Left, Center, Right) |
@@ -159,6 +161,27 @@ See the complete **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** for fu
 
 ---
 
+## Driver Assist, Telemetry & Custom Auton Tools
+
+Built into `web_sim/` to support real drive-team practice on laptops, tablets, and competition controllers:
+
+1. **2D Field Mini-Map (`N`):** Toggle a live top-down 2D canvas field radar showing field markings, Speaker/Amp zones, live robot footprint & heading vector, carried Note indicator, dynamic field Notes, active training gates/docks/cones, patrolling Red defenders, and the PB Ghost robot.
+2. **Mobile & Tablet Touch Controls:** Auto-enabled on coarse-pointer touchscreens (and toggleable anytime via **Touch Pad**) with dual virtual thumbsticks dynamically labeled for the active Drive Mode (`Swerve: Strafe | Rotate`, `Arcade: Throttle | Turn`, `Tank: Left Track | Right Track`) plus tactile `Intake`, `Speaker`, `Amp`, and `Slow` pads.
+3. **Training Ghost Replay:** Samples your robot pose at 10 Hz during every Training Drill and saves each new Personal Best track in `localStorage`. On subsequent runs, race live against a translucent glowing cyan Ghost MAXSwerve robot (`RACING PB GHOST`).
+4. **Gamepad Mapping Visualizer & Calibration Drawer:** Open **Gamepad** in the Match/Drive panel to inspect live Left/Right stick & trigger axes and tune **Deadband (`0.02–0.25`)**, **Expo Curve (`1.0–2.5`)**, and **Invert X / Y / Rotate** settings (persisted in `localStorage`).
+5. **Custom Autonomous Path Builder:** Open **Custom Auto Builder** in the Match & Auton panel to click waypoints on a 2D field canvas, set per-waypoint headings (`-180°..180°`) and actions (`Move`, `Intake`, `Shoot Speaker`, `Score Amp`), **Run Custom Auto Live** in 3D, or **Export WPILib Java** (`AutonEngine.java` waypoint code with one-click copy).
+
+### New Feature Screenshots
+
+| Feature | Screenshot |
+|---------|------------|
+| **2D Field Mini-Map (`N`), Scoring Range Ring & HUD** | ![2D Field Mini-Map and Scoring Range Ring](./docs/media/14-minimap-range-ring-hud.png) |
+| **Custom Autonomous Path Builder & WPILib Java Export** | ![Custom Autonomous Path Builder](./docs/media/15-custom-auton-builder.png) |
+| **Mobile (`390×844`) Virtual Touch Joysticks & Action Pads** | ![Mobile Virtual Touch Controls](./docs/media/16-mobile-touch-controls.png) |
+| **Training PB Ghost Replay & Gamepad Calibration** | ![Training Ghost Replay and Gamepad Calibration](./docs/media/17-ghost-replay-and-gamepad.png) |
+
+---
+
 ## Screenshots & Demo Clips
 
 *Verified captures from the live running WPILib 50 Hz NT4 + Three.js + Rapier3D simulator:*
@@ -225,14 +248,17 @@ See the complete **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** for fu
 
 ## Docker Compose Deployment
 
-Run both the headless WPILib NT4 server and nginx-hosted `web_sim` in containers:
+Run both the headless WPILib NT4 server and non-root nginx-hosted `web_sim` in containers:
 
 ```bash
+cp .env.example .env   # optional — customize ports or BIND_HOST
 docker compose up --build
 ```
 
-- Web Visualizer: `http://127.0.0.1:8080` (override with `WEB_PORT`)
-- NT4 WebSocket: `ws://127.0.0.1:5810/nt/frc-web-sim` (override with `NT4_PORT` and `VITE_NT4_URL`)
+- **Localhost-safe by default:** Host port bindings default to `${BIND_HOST:-127.0.0.1}` (`127.0.0.1:8080`, `127.0.0.1:5810`, `127.0.0.1:1735`) so the unauthenticated NT4/web endpoints are never accidentally exposed on a LAN unless you explicitly set `BIND_HOST=0.0.0.0`.
+- **Web Visualizer:** `http://127.0.0.1:8080` (mapped to non-root container port `8080`; override with `WEB_PORT`).
+- **NT4 WebSocket Proxy:** `VITE_NT4_URL` defaults to `/nt/frc-web-sim`, which nginx reverse-proxies over WebSockets to `wpi-robot:5810` so both local and reverse-proxied deployments work without hardcoding host IPs (direct TCP NT4/NT3 remain available on `127.0.0.1:5810` / `1735`).
+- **Health-gated startup:** `web-sim` waits for `wpi-robot` to pass its NT4 TCP healthcheck (`condition: service_healthy`), and both containers enforce `no-new-privileges:true`.
 
 ---
 

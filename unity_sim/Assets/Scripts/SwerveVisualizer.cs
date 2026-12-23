@@ -15,18 +15,44 @@ namespace FrcSim
         public Transform[] wheelMeshes = new Transform[4];
 
         [Header("Wheel Geometry")]
-        [Tooltip("Wheel radius in meters (0.0508 m = 2 in radius per BUILD_SPEC; 0.0381 m = 3 in REV MAXSwerve wheel)")]
+        [Tooltip("Wheel radius in meters (0.0381 m = 3 in REV MAXSwerve wheel matching wpi_robot & web_sim)")]
         public float wheelRadiusMeters = (float)AxisConverterCore.DefaultWheelRadiusMeters;
 
         private readonly float[] m_wheelRollDegrees = new float[4];
+        private readonly Quaternion[] m_wheelBaseRotations =
+        {
+            Quaternion.identity,
+            Quaternion.identity,
+            Quaternion.identity,
+            Quaternion.identity
+        };
+        private readonly bool[] m_wheelBaseCaptured = new bool[4];
 
         private void Awake()
         {
             AutoDiscoverWheels();
+            CaptureWheelBaseRotations();
         }
 
         /// <summary>
-        /// If wheelMeshes entries are unassigned, searches each steerYoke for a child named "Wheel".
+        /// Captures the initial localRotation of each assigned wheel transform so wheel roll around local +X
+        /// preserves any mesh orientation offset (e.g. cylinder z=90 deg axle alignment).
+        /// </summary>
+        public void CaptureWheelBaseRotations()
+        {
+            if (wheelMeshes == null) return;
+            for (int i = 0; i < wheelMeshes.Length && i < 4; i++)
+            {
+                if (wheelMeshes[i] != null)
+                {
+                    m_wheelBaseRotations[i] = wheelMeshes[i].localRotation;
+                    m_wheelBaseCaptured[i] = true;
+                }
+            }
+        }
+
+        /// <summary>
+        /// If wheelMeshes entries are unassigned, searches each steerYoke for a child named "WheelHub" or "Wheel".
         /// </summary>
         public void AutoDiscoverWheels()
         {
@@ -40,7 +66,11 @@ namespace FrcSim
             {
                 if (wheelMeshes[i] == null && steerYokes[i] != null)
                 {
-                    Transform found = steerYokes[i].Find("Wheel");
+                    Transform found = steerYokes[i].Find("WheelHub");
+                    if (found == null)
+                    {
+                        found = steerYokes[i].Find("Wheel");
+                    }
                     if (found != null)
                     {
                         wheelMeshes[i] = found;
@@ -64,12 +94,19 @@ namespace FrcSim
 
             if (wheelMeshes != null && index < wheelMeshes.Length && wheelMeshes[index] != null && wheelRadiusMeters > 0.001f)
             {
+                if (!m_wheelBaseCaptured[index])
+                {
+                    m_wheelBaseRotations[index] = wheelMeshes[index].localRotation;
+                    m_wheelBaseCaptured[index] = true;
+                }
+
                 m_wheelRollDegrees[index] = PoseBridgeMath.AccumulateWheelRollDegrees(
                     m_wheelRollDegrees[index],
                     wheelSpeedMetersPerSec,
                     wheelRadiusMeters,
                     dt);
-                wheelMeshes[index].localRotation = Quaternion.Euler(m_wheelRollDegrees[index], 0f, 0f);
+                wheelMeshes[index].localRotation =
+                    Quaternion.AngleAxis(m_wheelRollDegrees[index], Vector3.right) * m_wheelBaseRotations[index];
             }
         }
 

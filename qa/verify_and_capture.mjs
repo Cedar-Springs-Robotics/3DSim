@@ -10,17 +10,45 @@ import { chromium } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const WEB_URL = process.env.WEB_URL || 'http://127.0.0.1:5173';
-const REPO_ROOT = '/Users/brent/Projects/FRC-SIM';
+const VERIFY_ONLY = process.argv.includes('--verify-only') || process.env.QA_VERIFY_ONLY === '1';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MEDIA_DIR = path.join(REPO_ROOT, 'docs', 'media');
 const SAMPLE_GLB = path.join(REPO_ROOT, 'docs', 'assets', 'sample-maxswerve-cad.glb');
 const RAW_VIDEO_DIR = path.join(REPO_ROOT, 'qa', 'videos-raw');
 const KEYFRAME_DIR = path.join(REPO_ROOT, 'qa', 'keyframes');
 
-fs.mkdirSync(MEDIA_DIR, { recursive: true });
-fs.mkdirSync(RAW_VIDEO_DIR, { recursive: true });
-fs.mkdirSync(KEYFRAME_DIR, { recursive: true });
+if (!VERIFY_ONLY) {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  fs.mkdirSync(RAW_VIDEO_DIR, { recursive: true });
+  fs.mkdirSync(KEYFRAME_DIR, { recursive: true });
+}
+
+function cleanupTempDirs() {
+  if (process.env.QA_KEEP_TEMP === '1') return;
+  for (const dir of [RAW_VIDEO_DIR, KEYFRAME_DIR]) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
+function wrapDeg(deg) {
+  let d = (((deg + 180) % 360) + 360) % 360 - 180;
+  if (d <= -180) d += 360;
+  return d;
+}
+
+function wrapRad(rad) {
+  const twoPi = Math.PI * 2;
+  let r = (((rad + Math.PI) % twoPi) + twoPi) % twoPi - Math.PI;
+  if (r <= -Math.PI) r += twoPi;
+  return r;
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -32,18 +60,28 @@ function assert(cond, msg) {
   }
 }
 
+function getChromeArgs() {
+  const angleArgs =
+    process.platform === 'darwin'
+      ? ['--use-gl=angle', '--use-angle=metal']
+      : ['--use-gl=angle', '--use-angle=swiftshader'];
+  return [
+    ...angleArgs,
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--autoplay-policy=no-user-gesture-required',
+  ];
+}
+
 function launchChrome() {
-  return chromium.launch({
-    channel: 'chrome',
+  const launchOpts = {
     headless: true,
-    args: [
-      '--use-gl=angle',
-      '--use-angle=metal',
-      '--enable-webgl',
-      '--ignore-gpu-blocklist',
-      '--autoplay-policy=no-user-gesture-required',
-    ],
-  });
+    args: getChromeArgs(),
+  };
+  if (process.platform === 'darwin' || process.env.QA_CHROME_CHANNEL) {
+    launchOpts.channel = process.env.QA_CHROME_CHANNEL || 'chrome';
+  }
+  return chromium.launch(launchOpts);
 }
 
 function attachStrictErrorListeners(page, label, errors) {
@@ -80,6 +118,8 @@ async function waitForLiveSim(page) {
     null,
     { timeout: 15000 }
   );
+  // Dismiss optional onboarding hint so legacy checks focus cleanly on canvas
+  await page.evaluate(() => window.__FRC_SIM__?.dismissOnboarding?.());
   // Let telemetry Hz settle for 600ms
   await sleep(600);
   // Make sure canvas has focus for keyboard events
@@ -280,25 +320,30 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
     `[qa] Keyboard A (+vy -> +Y) PASS: wpiY ${sStr0.telemetry.y.toFixed(2)} -> ${sStr.telemetry.y.toFixed(2)}`
   );
 
-  // Spin CCW (+heading / +threeYawRad)
+  // Spin CCW (+heading / +threeYawRad) — hold 350ms + shortest angular delta to avoid +180° wraparound false failure
   await page.keyboard.press('Backspace');
   await sleep(300);
   const sRot0 = await getState(page);
-  await holdKeys(page, ['KeyQ'], 700);
+  await holdKeys(page, ['KeyQ'], 350);
   await sleep(150);
   const sRot = await getState(page);
+  const dHeadingDeg = wrapDeg(sRot.telemetry.headingDeg - sRot0.telemetry.headingDeg);
+  const dYawRad = wrapRad(sRot.renderedPose.threeYawRad - sRot0.renderedPose.threeYawRad);
   assert(
-    sRot.telemetry.headingDeg - sRot0.telemetry.headingDeg > 20,
-    `KeyQ did not rotate CCW: ${sRot0.telemetry.headingDeg} -> ${sRot.telemetry.headingDeg}`
+    dHeadingDeg > 20,
+    `KeyQ did not rotate CCW: ${sRot0.telemetry.headingDeg.toFixed(1)}° -> ${sRot.telemetry.headingDeg.toFixed(1)}° (delta=${dHeadingDeg.toFixed(1)}°)`
   );
-  assert(sRot.renderedPose.threeYawRad > 0.3, `KeyQ did not increase threeYawRad`);
+  assert(
+    dYawRad > 0.3,
+    `KeyQ did not increase threeYawRad: ${sRot0.renderedPose.threeYawRad.toFixed(2)} -> ${sRot.renderedPose.threeYawRad.toFixed(2)} (delta=${dYawRad.toFixed(2)})`
+  );
   console.log(
-    `[qa] Keyboard Q (+omega -> +heading CCW) PASS: heading ${sRot0.telemetry.headingDeg.toFixed(1)}° -> ${sRot.telemetry.headingDeg.toFixed(1)}°`
+    `[qa] Keyboard Q (+omega -> +heading CCW) PASS: heading ${sRot0.telemetry.headingDeg.toFixed(1)}° -> ${sRot.telemetry.headingDeg.toFixed(1)}° (delta=+${dHeadingDeg.toFixed(1)}°)`
   );
   report.keyboardDriving = {
     forwardDx: +(sFwd.telemetry.x - s0.telemetry.x).toFixed(2),
     strafeDy: +(sStr.telemetry.y - sStr0.telemetry.y).toFixed(2),
-    spinDHeadingDeg: +(sRot.telemetry.headingDeg - sRot0.telemetry.headingDeg).toFixed(1),
+    spinDHeadingDeg: +dHeadingDeg.toFixed(1),
   };
 
   // 3. Screenshot 01: Overhead/3-quarter view of field + robot driving with visibly angled swerve wheels
@@ -317,11 +362,11 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
     `Shot 01 robot out of expected midfield bounds: (${stShot1.renderedPose.wpiX}, ${stShot1.renderedPose.wpiY})`
   );
   const shot1Path = path.join(MEDIA_DIR, '01-overhead-field-robot.png');
-  await page.screenshot({ path: shot1Path });
+  if (!VERIFY_ONLY) await page.screenshot({ path: shot1Path });
   await page.keyboard.up('KeyW');
   await page.keyboard.up('KeyA');
   console.log(
-    `[qa] Captured 01-overhead-field-robot.png (pose=${stShot1.telemetry.x.toFixed(2)},${stShot1.telemetry.y.toFixed(2)}, mod0=${stShot1.telemetry.modules[0].angleDeg.toFixed(1)}° @ ${stShot1.telemetry.modules[0].speedMps.toFixed(1)} m/s)`
+    `[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 01-overhead-field-robot.png (pose=${stShot1.telemetry.x.toFixed(2)},${stShot1.telemetry.y.toFixed(2)}, mod0=${stShot1.telemetry.modules[0].angleDeg.toFixed(1)}° @ ${stShot1.telemetry.modules[0].speedMps.toFixed(1)} m/s)`
   );
 
   // 4. Screenshot 02: Red Alliance Station POV (key 2) looking downfield at robot
@@ -335,8 +380,8 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   await page.keyboard.press('Digit2');
   await sleep(300);
   assert((await getState(page)).camera === 'red-center', 'Camera should be red-center');
-  await page.screenshot({ path: path.join(MEDIA_DIR, '02-alliance-red-pov.png') });
-  console.log('[qa] Captured 02-alliance-red-pov.png');
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '02-alliance-red-pov.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 02-alliance-red-pov.png`);
 
   // 5. Screenshot 03: Blue Alliance Station POV (key 5) looking downfield at robot
   await page.evaluate(() => window.__FRC_SIM__.reset(5.2, 4.115, -18));
@@ -344,8 +389,8 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   await page.keyboard.press('Digit5');
   await sleep(300);
   assert((await getState(page)).camera === 'blue-center', 'Camera should be blue-center');
-  await page.screenshot({ path: path.join(MEDIA_DIR, '03-alliance-blue-pov.png') });
-  console.log('[qa] Captured 03-alliance-blue-pov.png');
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '03-alliance-blue-pov.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 03-alliance-blue-pov.png`);
 
   // 6. Screenshot 04: Robot-Mounted First-Person POV (key R)
   await page.evaluate(() => window.__FRC_SIM__.reset(2.3, 4.115, 4));
@@ -353,8 +398,8 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   await page.keyboard.press('KeyR');
   await sleep(300);
   assert((await getState(page)).camera === 'robot', 'Camera should be robot');
-  await page.screenshot({ path: path.join(MEDIA_DIR, '04-robot-mounted-pov.png') });
-  console.log('[qa] Captured 04-robot-mounted-pov.png');
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '04-robot-mounted-pov.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 04-robot-mounted-pov.png`);
 
   // 7. Visual-Only Mode Verification: robot passes cleanly through 5 kg game piece without moving it
   await page.keyboard.press('Digit0');
@@ -402,8 +447,8 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   // Reframe around robot + displaced game piece from unobstructed front-quarter angle
   await page.evaluate(() => window.__FRC_SIM__.focusRobot(2.4, 2.1, 2.4));
   await sleep(250);
-  await page.screenshot({ path: path.join(MEDIA_DIR, '06-physics-collision.png') });
-  console.log('[qa] Captured 06-physics-collision.png');
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '06-physics-collision.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 06-physics-collision.png`);
 
   // Verify field wall stops robot in Physics Mode!
   await page.evaluate(() => window.__FRC_SIM__.reset(1.1, 4.115, 0));
@@ -455,8 +500,8 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   // Frame tight hero close-up of imported CAD robot on the MAXSwerve drivetrain
   await page.evaluate(() => window.__FRC_SIM__.focusRobot(1.35, 0.95, 1.35));
   await sleep(300);
-  await page.screenshot({ path: path.join(MEDIA_DIR, '05-cad-glb-imported.png') });
-  console.log('[qa] Captured 05-cad-glb-imported.png');
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '05-cad-glb-imported.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 05-cad-glb-imported.png`);
 
   // Verify CAD reset button
   await page.locator('#btn-cad-reset').click();
@@ -647,15 +692,21 @@ async function main() {
   const errors = [];
   const report = {
     webUrl: WEB_URL,
+    verifyOnly: VERIFY_ONLY,
     consoleOrPageErrors: errors,
   };
   const browser = await launchChrome();
   try {
     await runFunctionalAndScreenshots(browser, errors, report);
-    await recordDrivingPovVideo(browser, errors, report);
-    await recordPhysicsVsVisualVideo(browser, errors, report);
+    if (!VERIFY_ONLY) {
+      await recordDrivingPovVideo(browser, errors, report);
+      await recordPhysicsVsVisualVideo(browser, errors, report);
+    } else {
+      console.log('\n[qa] --verify-only enabled: skipping video re-encoding & media overwrites.');
+    }
   } finally {
     await browser.close();
+    cleanupTempDirs();
   }
 
   console.log('\n=== QA BROWSER REPORT ===');

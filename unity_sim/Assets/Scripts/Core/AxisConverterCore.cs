@@ -17,7 +17,7 @@ namespace FrcSim.Core
     {
         public const double FieldLengthMeters = 16.46;
         public const double FieldWidthMeters = 8.23;
-        public const double DefaultWheelRadiusMeters = 0.0508; // 2 in radius (4 in wheel) per BUILD_SPEC; 0.0381 for 3 in MAXSwerve
+        public const double DefaultWheelRadiusMeters = 0.0381; // 1.5 in radius (3 in REV MAXSwerve wheel matching wpi_robot & web_sim)
 
         /// <summary>
         /// Converts a WPILib field position (X forward, Y left, Z up) to Unity world coordinates (X right, Y up, Z forward).
@@ -73,9 +73,14 @@ namespace FrcSim.Core
         /// </summary>
         public static double WheelRollDeltaRadians(double speedMetersPerSec, double wheelRadiusMeters, double dtSeconds)
         {
-            if (wheelRadiusMeters <= 0.0)
+            if (double.IsNaN(wheelRadiusMeters) || double.IsInfinity(wheelRadiusMeters) || wheelRadiusMeters <= 0.0)
             {
-                throw new ArgumentOutOfRangeException(nameof(wheelRadiusMeters), "Wheel radius must be positive.");
+                throw new ArgumentOutOfRangeException(nameof(wheelRadiusMeters), "Wheel radius must be finite and positive.");
+            }
+            if (double.IsNaN(speedMetersPerSec) || double.IsInfinity(speedMetersPerSec) ||
+                double.IsNaN(dtSeconds) || double.IsInfinity(dtSeconds))
+            {
+                return 0.0;
             }
             return (speedMetersPerSec / wheelRadiusMeters) * dtSeconds;
         }
@@ -90,9 +95,14 @@ namespace FrcSim.Core
 
         /// <summary>
         /// Normalizes an angle in degrees to the range (-180, 180].
+        /// Returns 0.0 for NaN or Infinity inputs.
         /// </summary>
         public static double NormalizeAngleDegrees(double degrees)
         {
+            if (double.IsNaN(degrees) || double.IsInfinity(degrees))
+            {
+                return 0.0;
+            }
             double normalized = degrees % 360.0;
             if (normalized > 180.0) normalized -= 360.0;
             if (normalized <= -180.0) normalized += 360.0;

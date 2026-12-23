@@ -16,7 +16,7 @@ PlayerSettings:
   apiCompatibilityLevelPerPlatform:
     Standalone: 6
   scriptingDefineSymbols:
-    Standalone: GLTFAST
+    1: GLTFAST
   allowUnsafeCode: 0
   activeInputHandler: 2
   bundleVersion: 1.0.0

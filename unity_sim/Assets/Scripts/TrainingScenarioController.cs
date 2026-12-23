@@ -32,6 +32,8 @@ namespace FrcSim
         [Header("Overlay UI")]
         public bool buildTrainingOverlay = true;
         public float penaltyFlashDurationSec = 0.65f;
+        [Tooltip("Grace window (seconds) after NT4 PublishReset before stepping engine so stale pose does not trigger false penalties or free spin.")]
+        public float ntResetGraceWindowSec = 0.40f;
 
         private readonly TrainingScenarioEngine m_engine = new TrainingScenarioEngine();
         private readonly List<GameObject> m_gateObjects = new List<GameObject>();
@@ -44,10 +46,15 @@ namespace FrcSim
         private readonly List<GameObject> m_defenderObjects = new List<GameObject>();
         private readonly List<Rigidbody> m_defenderRigidbodies = new List<Rigidbody>();
         private readonly List<WpiPoint2D> m_pieceWpiBuffer = new List<WpiPoint2D>();
+        private readonly HashSet<Material> m_propMaterials = new HashSet<Material>();
 
         private GameObject m_propsRoot;
+        private GameObject m_persistentGamePiecesRoot;
         private TrainingSnapshot m_lastSnapshot;
         private float m_penaltyFlashTimer;
+        private float m_resetGraceRemaining;
+        private bool m_awaitingResetAck;
+        private WpiPose2D m_pendingResetPose;
         private Vector3 m_lastOfflinePos;
         private bool m_hasOfflinePos;
 
@@ -108,21 +115,36 @@ namespace FrcSim
 
             if (m_engine.Status == TrainingScenarioStatus.Running)
             {
-                RobotTelemetrySample sample = ReadRobotTelemetry(Time.deltaTime);
-                IReadOnlyList<WpiPoint2D> pieceCoords = CollectTargetPiecePositions();
-                m_lastSnapshot = m_engine.Step(sample, Time.deltaTime, pieceCoords);
-
-                if (m_lastSnapshot.PenaltyTriggeredThisStep)
+                if (m_awaitingResetAck)
                 {
-                    m_penaltyFlashTimer = penaltyFlashDurationSec;
+                    m_resetGraceRemaining = Mathf.Max(0f, m_resetGraceRemaining - Time.deltaTime);
+                    RobotTelemetrySample probe = ReadRobotTelemetry(Time.deltaTime);
+                    double dist = probe.Position.DistanceTo(m_pendingResetPose.Position);
+                    double hdgErr = Math.Abs(AxisConverterCore.NormalizeAngleDegrees(probe.HeadingDeg - m_pendingResetPose.HeadingDeg));
+                    if ((dist <= 0.25 && hdgErr <= 10.0) || m_resetGraceRemaining <= 0f)
+                    {
+                        m_awaitingResetAck = false;
+                    }
                 }
 
-                if (m_lastSnapshot.IsNewPersonalBest && m_lastSnapshot.PersonalBestSec.HasValue)
+                if (!m_awaitingResetAck)
                 {
-                    SavePersonalBestToPrefs(m_lastSnapshot.ScenarioId, m_lastSnapshot.PersonalBestSec.Value);
-                }
+                    RobotTelemetrySample sample = ReadRobotTelemetry(Time.deltaTime);
+                    IReadOnlyList<WpiPoint2D> pieceCoords = CollectTargetPiecePositions();
+                    m_lastSnapshot = m_engine.Step(sample, Time.deltaTime, pieceCoords);
 
-                UpdateVisualPropStates(m_lastSnapshot);
+                    if (m_lastSnapshot.PenaltyTriggeredThisStep)
+                    {
+                        m_penaltyFlashTimer = penaltyFlashDurationSec;
+                    }
+
+                    if (m_lastSnapshot.IsNewPersonalBest && m_lastSnapshot.PersonalBestSec.HasValue)
+                    {
+                        SavePersonalBestToPrefs(m_lastSnapshot.ScenarioId, m_lastSnapshot.PersonalBestSec.Value);
+                    }
+
+                    UpdateVisualPropStates(m_lastSnapshot);
+                }
             }
 
             RefreshOverlayUi();
@@ -157,6 +179,10 @@ namespace FrcSim
 
         private void OnDestroy()
         {
+            if (m_cycleButton != null) m_cycleButton.onClick.RemoveAllListeners();
+            if (m_restartButton != null) m_restartButton.onClick.RemoveAllListeners();
+            if (m_exitButton != null) m_exitButton.onClick.RemoveAllListeners();
+            SetPersistentGamePiecesVisible(true);
             ClearScenarioProps();
         }
 
@@ -208,6 +234,9 @@ namespace FrcSim
         private void ApplyFreePracticeState()
         {
             ClearScenarioProps();
+            SetPersistentGamePiecesVisible(true);
+            m_awaitingResetAck = false;
+            m_resetGraceRemaining = 0f;
             m_penaltyFlashTimer = 0f;
             m_lastSnapshot = m_engine.GetSnapshot();
             RefreshOverlayUi();
@@ -219,6 +248,9 @@ namespace FrcSim
             ResolveSceneReferences();
             m_penaltyFlashTimer = 0f;
             m_hasOfflinePos = false;
+
+            // Hide FieldBootstrap's persistent GamePiece_* objects during cycle-rush so only drill target Notes exist
+            SetPersistentGamePiecesVisible(!def.IsCycleRush);
 
             // 1. Apply Physics / Visual mode
             bool wantPhysics = def.RecommendedPhysicsMode == SimInteractionMode.PhysicsInteraction;
@@ -244,9 +276,21 @@ namespace FrcSim
                 cameraRigController.SetCamera(def.RecommendedCameraIndex);
             }
 
-            // 4. Reset robot pose in NT4 and locally
-            NetworkTablesReader.Instance?.PublishReset(def.StartPose.Wx, def.StartPose.Wy, def.StartPose.HeadingDeg);
+            // 4. Reset robot pose in NT4 and locally, arming reset grace window when NT4 is live
+            var nt = NetworkTablesReader.Instance;
+            nt?.PublishReset(def.StartPose.Wx, def.StartPose.Wy, def.StartPose.HeadingDeg);
             SnapLocalRobotToStart(def.StartPose);
+            if (nt != null && nt.IsConnected())
+            {
+                m_awaitingResetAck = true;
+                m_resetGraceRemaining = Mathf.Max(0.05f, ntResetGraceWindowSec);
+                m_pendingResetPose = def.StartPose;
+            }
+            else
+            {
+                m_awaitingResetAck = false;
+                m_resetGraceRemaining = 0f;
+            }
 
             // 5. Build glowing procedural 3D props
             BuildScenarioProps(def);
@@ -255,6 +299,18 @@ namespace FrcSim
             UpdateVisualPropStates(m_lastSnapshot);
             RefreshOverlayUi();
             Debug.Log($"[Training] Started '{def.Name}' ({def.Id}) — Mode: {def.RecommendedPhysicsMode}, Cam: {def.RecommendedCameraIndex + 1}");
+        }
+
+        private void SetPersistentGamePiecesVisible(bool visible)
+        {
+            if (m_persistentGamePiecesRoot == null)
+            {
+                m_persistentGamePiecesRoot = GameObject.Find("GamePieces_Root");
+            }
+            if (m_persistentGamePiecesRoot != null && m_persistentGamePiecesRoot.activeSelf != visible)
+            {
+                m_persistentGamePiecesRoot.SetActive(visible);
+            }
         }
 
         private void SnapLocalRobotToStart(WpiPose2D startPose)
@@ -296,6 +352,14 @@ namespace FrcSim
                 Destroy(m_propsRoot);
                 m_propsRoot = null;
             }
+            foreach (Material mat in m_propMaterials)
+            {
+                if (mat != null)
+                {
+                    Destroy(mat);
+                }
+            }
+            m_propMaterials.Clear();
             m_gateObjects.Clear();
             m_gateRenderers.Clear();
             m_dockObjects.Clear();
@@ -828,7 +892,7 @@ namespace FrcSim
 
         // --- Visual / UI Utility Helpers ---
 
-        private static GameObject CreateGlowPrimitive(
+        private GameObject CreateGlowPrimitive(
             PrimitiveType type,
             string name,
             Transform parent,
@@ -851,7 +915,7 @@ namespace FrcSim
             return go;
         }
 
-        private static void ApplyGlowMaterial(GameObject go, Color color, float emissionIntensity)
+        private void ApplyGlowMaterial(GameObject go, Color color, float emissionIntensity)
         {
             Renderer r = go.GetComponent<Renderer>();
             if (r != null)
@@ -860,7 +924,7 @@ namespace FrcSim
             }
         }
 
-        private static void SetRendererGroupColor(Renderer[] renderers, Color color, float emissionIntensity)
+        private void SetRendererGroupColor(Renderer[] renderers, Color color, float emissionIntensity)
         {
             if (renderers == null) return;
             for (int i = 0; i < renderers.Length; i++)
@@ -872,10 +936,11 @@ namespace FrcSim
             }
         }
 
-        private static void ApplyColorToRenderer(Renderer renderer, Color color, float emissionIntensity)
+        private void ApplyColorToRenderer(Renderer renderer, Color color, float emissionIntensity)
         {
             if (renderer == null || renderer.material == null) return;
             Material mat = renderer.material;
+            m_propMaterials.Add(mat);
             mat.color = color;
             mat.EnableKeyword("_EMISSION");
             mat.SetColor("_EmissionColor", color * emissionIntensity);

@@ -105,5 +105,75 @@ namespace FrcSim.Tests
                 Assert.Equal(true, a3[3]);
             }
         }
+
+        [Theory]
+        [InlineData(new byte[] { })]
+        [InlineData(new byte[] { 0xca, 0x3f, 0x80 })] // truncated float32
+        [InlineData(new byte[] { 0xcb, 0x3f, 0xf0, 0x00 })] // truncated float64
+        [InlineData(new byte[] { 0xcc })] // truncated uint8
+        [InlineData(new byte[] { 0xcd, 0x01 })] // truncated uint16
+        [InlineData(new byte[] { 0xce, 0x01, 0x02 })] // truncated uint32
+        [InlineData(new byte[] { 0xcf, 0x01, 0x02, 0x03, 0x04 })] // truncated uint64
+        [InlineData(new byte[] { 0xa5, (byte)'a', (byte)'b' })] // truncated fixstr
+        [InlineData(new byte[] { 0xc4, 0x05, 0x01, 0x02 })] // truncated bin8
+        [InlineData(new byte[] { 0x93, 0x01, 0x02 })] // truncated fixarray
+        [InlineData(new byte[] { 0x82, 0xa1, (byte)'k', 0x01 })] // truncated fixmap
+        public void Adversarial_TruncatedPayloads_ThrowInvalidDataException(byte[] payload)
+        {
+            Assert.Throws<InvalidDataException>(() => MiniMsgPack.Decode(payload));
+        }
+
+        [Theory]
+        [InlineData(new byte[] { 0xdd, 0x7f, 0xff, 0xff, 0xff })] // array32 int.MaxValue OOM DoS
+        [InlineData(new byte[] { 0xdd, 0xff, 0xff, 0xff, 0xff })] // array32 uint.MaxValue OOM DoS
+        [InlineData(new byte[] { 0xdf, 0x7f, 0xff, 0xff, 0xff })] // map32 int.MaxValue OOM DoS
+        [InlineData(new byte[] { 0xdf, 0xff, 0xff, 0xff, 0xff })] // map32 uint.MaxValue OOM DoS
+        [InlineData(new byte[] { 0xc6, 0x7f, 0xff, 0xff, 0xff })] // bin32 int.MaxValue OOM DoS
+        [InlineData(new byte[] { 0xdb, 0x7f, 0xff, 0xff, 0xff })] // str32 int.MaxValue OOM DoS
+        public void Adversarial_OomLengthHeaders_ThrowInvalidDataWithoutAllocating(byte[] malicious)
+        {
+            Assert.Throws<InvalidDataException>(() => MiniMsgPack.Decode(malicious));
+        }
+
+        [Fact]
+        public void Adversarial_SliceOffsetCountOverflow_ThrowsArgumentOutOfRangeException()
+        {
+            byte[] buf = new byte[] { 0x01, 0x02, 0x03, 0x04 };
+            Assert.Throws<ArgumentOutOfRangeException>(() => MiniMsgPack.Decode(buf, -1, 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => MiniMsgPack.Decode(buf, 2, -1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => MiniMsgPack.Decode(buf, 2, int.MaxValue));
+            Assert.Throws<ArgumentOutOfRangeException>(() => MiniMsgPack.DecodeAll(buf, 2, int.MaxValue));
+            Assert.Throws<ArgumentOutOfRangeException>(() => MiniMsgPack.DecodeAll(buf, 5, 0));
+        }
+
+        [Fact]
+        public void Adversarial_DeepRecursion_ExceedingMaxDepth_ThrowsInvalidDataException()
+        {
+            // 70 nested 1-element fixarrays (0x91) ending in 0x01 exceeds MaxRecursionDepth (64)
+            int depth = MiniMsgPack.MaxRecursionDepth + 6;
+            byte[] nested = new byte[depth + 1];
+            for (int i = 0; i < depth; i++) nested[i] = 0x91;
+            nested[depth] = 0x01;
+
+            Assert.Throws<InvalidDataException>(() => MiniMsgPack.Decode(nested));
+        }
+
+        [Fact]
+        public void NonFiniteFloatsAndDoubles_RoundTripBitExact()
+        {
+            float fNan = (float)MiniMsgPack.Decode(MiniMsgPack.Encode(float.NaN));
+            float fPosInf = (float)MiniMsgPack.Decode(MiniMsgPack.Encode(float.PositiveInfinity));
+            float fNegInf = (float)MiniMsgPack.Decode(MiniMsgPack.Encode(float.NegativeInfinity));
+            Assert.True(float.IsNaN(fNan));
+            Assert.True(float.IsPositiveInfinity(fPosInf));
+            Assert.True(float.IsNegativeInfinity(fNegInf));
+
+            double dNan = (double)MiniMsgPack.Decode(MiniMsgPack.Encode(double.NaN));
+            double dPosInf = (double)MiniMsgPack.Decode(MiniMsgPack.Encode(double.PositiveInfinity));
+            double dNegInf = (double)MiniMsgPack.Decode(MiniMsgPack.Encode(double.NegativeInfinity));
+            Assert.True(double.IsNaN(dNan));
+            Assert.True(double.IsPositiveInfinity(dPosInf));
+            Assert.True(double.IsNegativeInfinity(dNegInf));
+        }
     }
 }

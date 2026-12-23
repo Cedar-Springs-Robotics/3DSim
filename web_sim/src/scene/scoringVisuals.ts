@@ -1,6 +1,31 @@
 import * as THREE from 'three';
+import {
+  AMP_SCORE_RANGE_M,
+  BLUE_AMP_WPI,
+  BLUE_SPEAKER_WPI,
+  RED_AMP_WPI,
+  RED_SPEAKER_WPI,
+  SPEAKER_SCORE_RANGE_M,
+} from '../core/constants';
+import { wpiToThree } from '../core/axisConverter';
 import type { ScoringTargetId } from '../core/localMatchEngine';
 import type { ArenaAssets } from './arenaBuilder';
+
+export interface ScoringAimContext {
+  hasGamePiece: boolean;
+  robotWpiX: number;
+  robotWpiY: number;
+}
+
+interface RangeRingVisual {
+  id: ScoringTargetId;
+  wpiX: number;
+  wpiY: number;
+  rangeM: number;
+  isBlue: boolean;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+}
 
 interface ActiveShotArc {
   mesh: THREE.Group;
@@ -34,6 +59,8 @@ export class ScoringVisuals {
   private noteGeo: THREE.TorusGeometry;
   private noteMat: THREE.MeshStandardMaterial;
   private ringGeo: THREE.RingGeometry;
+  private rangeRings: RangeRingVisual[] = [];
+  private animTimeSec = 0;
 
   constructor(scene: THREE.Scene, arena: ArenaAssets) {
     this.arena = arena;
@@ -50,6 +77,93 @@ export class ScoringVisuals {
       metalness: 0.05,
     });
     this.ringGeo = new THREE.RingGeometry(0.22, 0.36, 32);
+
+    this.buildSightlineRangeRings();
+  }
+
+  private buildSightlineRangeRings(): void {
+    const specs: Array<{
+      id: ScoringTargetId;
+      wpiX: number;
+      wpiY: number;
+      rangeM: number;
+      isBlue: boolean;
+      thetaStart: number;
+      thetaLength: number;
+    }> = [
+      {
+        id: 'blue-speaker',
+        wpiX: BLUE_SPEAKER_WPI.x,
+        wpiY: BLUE_SPEAKER_WPI.y,
+        rangeM: SPEAKER_SCORE_RANGE_M,
+        isBlue: true,
+        thetaStart: -Math.PI / 2,
+        thetaLength: Math.PI,
+      },
+      {
+        id: 'red-speaker',
+        wpiX: RED_SPEAKER_WPI.x,
+        wpiY: RED_SPEAKER_WPI.y,
+        rangeM: SPEAKER_SCORE_RANGE_M,
+        isBlue: false,
+        thetaStart: Math.PI / 2,
+        thetaLength: Math.PI,
+      },
+      {
+        id: 'blue-amp',
+        wpiX: BLUE_AMP_WPI.x,
+        wpiY: BLUE_AMP_WPI.y,
+        rangeM: AMP_SCORE_RANGE_M,
+        isBlue: true,
+        thetaStart: Math.PI,
+        thetaLength: Math.PI,
+      },
+      {
+        id: 'red-amp',
+        wpiX: RED_AMP_WPI.x,
+        wpiY: RED_AMP_WPI.y,
+        rangeM: AMP_SCORE_RANGE_M,
+        isBlue: false,
+        thetaStart: Math.PI,
+        thetaLength: Math.PI,
+      },
+    ];
+
+    for (const s of specs) {
+      const geo = new THREE.RingGeometry(
+        s.rangeM - 0.11,
+        s.rangeM,
+        48,
+        1,
+        s.thetaStart,
+        s.thetaLength,
+      );
+      const mat = new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        transparent: true,
+        opacity: 0.3,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      const center = wpiToThree(s.wpiX, s.wpiY, 0.018);
+      mesh.position.set(center.x, center.y, center.z);
+      mesh.visible = false;
+      this.group.add(mesh);
+      this.rangeRings.push({
+        id: s.id,
+        wpiX: s.wpiX,
+        wpiY: s.wpiY,
+        rangeM: s.rangeM,
+        isBlue: s.isBlue,
+        mesh,
+        mat,
+      });
+    }
   }
 
   public launchShot(startWorldPos: THREE.Vector3, target: ScoringTargetId): void {
@@ -115,8 +229,30 @@ export class ScoringVisuals {
     return this.shots.length;
   }
 
-  public update(dtSec: number): void {
+  public update(dtSec: number, aimCtx?: ScoringAimContext): void {
     const dt = Math.min(Math.max(dtSec, 0), 0.1);
+    this.animTimeSec += dt;
+    const pulse = 0.5 + 0.5 * Math.sin(this.animTimeSec * 5.0);
+
+    // 0. Update 3D Aim & Scoring Sightline Range Rings when carrying a Note
+    const showRings = Boolean(aimCtx?.hasGamePiece);
+    for (const rr of this.rangeRings) {
+      rr.mesh.visible = showRings;
+      if (!showRings || !aimCtx) continue;
+      const dist = Math.hypot(aimCtx.robotWpiX - rr.wpiX, aimCtx.robotWpiY - rr.wpiY);
+      const inRange = dist <= rr.rangeM;
+      const approaching = dist <= rr.rangeM + 2.4;
+      if (inRange) {
+        rr.mat.color.set('#22c55e');
+        rr.mat.opacity = 0.62 + pulse * 0.26;
+      } else if (approaching) {
+        rr.mat.color.set('#f59e0b');
+        rr.mat.opacity = 0.36 + pulse * 0.14;
+      } else {
+        rr.mat.color.set(rr.isBlue ? '#38bdf8' : '#fb7185');
+        rr.mat.opacity = 0.18 + pulse * 0.06;
+      }
+    }
 
     // 1. Advance flying Note parabolic arcs
     for (let i = this.shots.length - 1; i >= 0; i--) {
@@ -192,5 +328,22 @@ export class ScoringVisuals {
       if (tv) tv.glowMat.emissiveIntensity = tv.baseEmissiveIntensity;
     }
     this.goalFlashTimers.clear();
+    for (const rr of this.rangeRings) {
+      rr.mesh.visible = false;
+    }
+  }
+
+  public dispose(): void {
+    this.clear();
+    for (const rr of this.rangeRings) {
+      this.group.remove(rr.mesh);
+      rr.mesh.geometry.dispose();
+      rr.mat.dispose();
+    }
+    this.rangeRings = [];
+    this.noteGeo.dispose();
+    this.noteMat.dispose();
+    this.ringGeo.dispose();
+    this.group.parent?.remove(this.group);
   }
 }

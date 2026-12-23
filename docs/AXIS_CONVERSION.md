@@ -109,16 +109,16 @@ Alliance station cameras sit approximately `1.05 m` behind each alliance wall at
 
 | Key | Camera Name | WPILib `(wx, wy, wz)` m | Three.js `(tx, ty, tz)` m | Unity `(ux, uy, uz)` m | Look Direction |
 |-----|-------------|-------------------------|---------------------------|------------------------|----------------|
-| `1` | Red Station 1 (Red Left) | `(17.50, 6.20, 1.65)` | `(+9.27, 1.65, -2.085)` | `(-6.20, 1.65, 17.50)` | Toward Blue (`-X_wpi`) |
+| `1` | Red Station 1 (Red Left) | `(17.50, 1.85, 1.65)` | `(+9.27, 1.65, +2.265)` | `(-1.85, 1.65, 17.50)` | Toward Blue (`-X_wpi`) |
 | `2` | Red Station 2 (Red Center) | `(17.50, 4.115, 1.65)` | `(+9.27, 1.65, 0.000)` | `(-4.115, 1.65, 17.50)` | Toward Blue (`-X_wpi`) |
-| `3` | Red Station 3 (Red Right) | `(17.50, 2.03, 1.65)` | `(+9.27, 1.65, +2.085)` | `(-2.03, 1.65, 17.50)` | Toward Blue (`-X_wpi`) |
-| `4` | Blue Station 1 (Blue Left) | `(-1.05, 6.20, 1.65)` | `(-9.28, 1.65, -2.085)` | `(-6.20, 1.65, -1.05)` | Toward Red (`+X_wpi`) |
+| `3` | Red Station 3 (Red Right) | `(17.50, 6.38, 1.65)` | `(+9.27, 1.65, -2.265)` | `(-6.38, 1.65, 17.50)` | Toward Blue (`-X_wpi`) |
+| `4` | Blue Station 1 (Blue Left) | `(-1.05, 6.38, 1.65)` | `(-9.28, 1.65, -2.265)` | `(-6.38, 1.65, -1.05)` | Toward Red (`+X_wpi`) |
 | `5` | Blue Station 2 (Blue Center) | `(-1.05, 4.115, 1.65)` | `(-9.28, 1.65, 0.000)` | `(-4.115, 1.65, -1.05)` | Toward Red (`+X_wpi`) |
-| `6` | Blue Station 3 (Blue Right) | `(-1.05, 2.03, 1.65)` | `(-9.28, 1.65, +2.085)` | `(-2.03, 1.65, -1.05)` | Toward Red (`+X_wpi`) |
+| `6` | Blue Station 3 (Blue Right) | `(-1.05, 1.85, 1.65)` | `(-9.28, 1.65, +2.265)` | `(-1.85, 1.65, -1.05)` | Toward Red (`+X_wpi`) |
 | `R` | Robot-Mounted First-Person | Robot local `(+0.30, 0.0, 0.45)` | Robot local `(+0.30, 0.45, 0.0)` | Robot local `(0.0, 0.45, +0.30)` | Robot forward (`heading`) |
 | `0` | Overhead / Free Orbit | `(8.23, -3.885, 11.50)` | `(0.00, 11.50, +8.00)` | `(+3.885, 11.50, 8.23)` | Field center `(0, 0, 0)` |
 
-*Note: "Left" and "Right" for Blue stations match a Blue driver looking toward `+X` (`+wy` = Left). Red stations `1–3` are ordered consistently across the Red wall (`wy = 6.20, 4.115, 2.03`), and exact lateral offsets may be fine-tuned to match a specific season's FIRST CAD field drawing.*
+*Note: "Left" and "Right" are defined from each driver's own perspective behind their glass wall: Blue drivers look toward `+X_wpi`, so Blue Left (`4`) is `wy = 6.38` and Blue Right (`6`) is `wy = 1.85`; Red drivers look toward `-X_wpi`, so Red Left (`1`) is `wy = 1.85` and Red Right (`3`) is `wy = 6.38` (matching `web_sim/src/core/constants.ts`).*
 
 ---
 

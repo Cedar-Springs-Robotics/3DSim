@@ -341,4 +341,50 @@ describe('NT4 Multi-Drive, Auton & Scoring Topic Contract', () => {
     expect(s1).toBeGreaterThan(priorScoringSeq);
     expect(s2).toBeGreaterThan(s1);
   });
+
+  it('supports alliance-aware Auto Leave Line (Blue x>=3.3 vs Red x<=13.16), mirrors live NT4 snapshots, and clamps LocalSwerveSim to field bounds', () => {
+    // 1. Red Alliance Leave Line at x <= 13.16
+    const redMatch = new LocalMatchEngine();
+    redMatch.setAlliance('red');
+    redMatch.startAuton(false);
+    redMatch.step(0.1, 14.5, 4.115, 180);
+    expect(redMatch.getState().leaveBonus).toBe(false);
+    redMatch.step(0.1, 13.1, 4.115, 180);
+    expect(redMatch.getState().leaveBonus).toBe(true);
+    expect(redMatch.getState().autoScore).toBe(2);
+
+    // 2. Mirroring live NT4 state preserves scoreboard on brief disconnect
+    const localMatch = new LocalMatchEngine();
+    localMatch.syncFromSnapshot({
+      phase: 'TELEOP',
+      timeRemaining: 84.5,
+      autonSelected: 'two-piece-center',
+      autonStep: 'Teleop Driver Control',
+      driveMode: 'swerve-field',
+      speedProfile: 'standard',
+      hasGamePiece: true,
+      totalScore: 17,
+      autoScore: 12,
+      teleopScore: 5,
+      speakerCount: 3,
+      ampCount: 1,
+      leaveBonus: true,
+      lastEvent: '+2 TELEOP SPEAKER!',
+      lastEventSeq: 6,
+    });
+    const afterBlip = localMatch.getState();
+    expect(afterBlip.phase).toBe('TELEOP');
+    expect(afterBlip.totalScore).toBe(17);
+    expect(afterBlip.hasGamePiece).toBe(true);
+
+    // 3. LocalSwerveSim clamps pose inside field perimeter bounds
+    const sim = new LocalSwerveSim();
+    sim.reset(1.0, 1.0, 0);
+    for (let i = 0; i < 60; i++) {
+      sim.step({ vx: -4.8, vy: -4.8, omega: 0, fieldRelative: true }, 0.05);
+    }
+    const clamped = sim.getTelemetry();
+    expect(clamped.x).toBeGreaterThanOrEqual(0.43 - 1e-6);
+    expect(clamped.y).toBeGreaterThanOrEqual(0.43 - 1e-6);
+  });
 });

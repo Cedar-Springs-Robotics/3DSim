@@ -33,6 +33,9 @@ namespace FrcSim
         public Vector3 positionOffset = Vector3.zero;
 
         private GameObject m_loadedInstance;
+#if GLTFAST
+        private GLTFast.GltfImport m_gltfImport;
+#endif
 
         public static float GetScaleFactor(CadUnitScale preset)
         {
@@ -46,10 +49,20 @@ namespace FrcSim
 
         private async void Start()
         {
-            if (loadOnStart)
+            if (!loadOnStart) return;
+            try
             {
                 await LoadModelAsync(ResolveModelUri(modelPath));
             }
+            catch (Exception ex)
+            {
+                Debug.LogException(ex, this);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            ClearLoadedModel();
         }
 
         public string ResolveModelUri(string pathOrUrl)
@@ -76,28 +89,47 @@ namespace FrcSim
                 return false;
             }
 
-            Transform container = visualContainer != null ? visualContainer : transform;
-
 #if GLTFAST
             var gltf = new GLTFast.GltfImport();
             bool loaded = await gltf.Load(uri);
+            if (this == null)
+            {
+                gltf.Dispose();
+                return false;
+            }
             if (!loaded)
             {
+                gltf.Dispose();
                 Debug.LogError($"[RuntimeGlbLoader] Failed to load glTF/GLB from {uri}");
                 return false;
             }
 
             ClearLoadedModel();
-            m_loadedInstance = new GameObject("CAD_Model_Instance");
-            m_loadedInstance.transform.SetParent(container, false);
-            bool instantiated = await gltf.InstantiateMainSceneAsync(m_loadedInstance.transform);
-            if (!instantiated)
+            Transform activeContainer = visualContainer != null ? visualContainer : transform;
+            if (activeContainer == null)
             {
-                Destroy(m_loadedInstance);
-                m_loadedInstance = null;
+                gltf.Dispose();
                 return false;
             }
 
+            var instance = new GameObject("CAD_Model_Instance");
+            instance.transform.SetParent(activeContainer, false);
+            bool instantiated = await gltf.InstantiateMainSceneAsync(instance.transform);
+            if (this == null)
+            {
+                if (instance != null) Destroy(instance);
+                gltf.Dispose();
+                return false;
+            }
+            if (!instantiated)
+            {
+                if (instance != null) Destroy(instance);
+                gltf.Dispose();
+                return false;
+            }
+
+            m_gltfImport = gltf;
+            m_loadedInstance = instance;
             ApplyTransformPreset(m_loadedInstance.transform);
             Debug.Log($"[RuntimeGlbLoader] Loaded CAD model from {uri} (scale={GetScaleFactor(unitScale)}, zUpFix={convertZUpToYUp})");
             return true;
@@ -125,6 +157,13 @@ namespace FrcSim
                 Destroy(m_loadedInstance);
                 m_loadedInstance = null;
             }
+#if GLTFAST
+            if (m_gltfImport != null)
+            {
+                m_gltfImport.Dispose();
+                m_gltfImport = null;
+            }
+#endif
         }
     }
 }

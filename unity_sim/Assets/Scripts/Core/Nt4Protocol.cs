@@ -106,19 +106,32 @@ namespace FrcSim.Core
         public double AsDouble(double defaultValue = 0.0)
         {
             if (Value == null) return defaultValue;
+            double result;
             switch (Value)
             {
-                case double d: return d;
-                case float f: return f;
-                case long l: return l;
-                case int i: return i;
-                case ulong ul: return ul;
-                case bool b: return b ? 1.0 : 0.0;
+                case double d:
+                    result = d;
+                    break;
+                case float f:
+                    result = f;
+                    break;
+                case long l:
+                    return l;
+                case int i:
+                    return i;
+                case ulong ul:
+                    return ul;
+                case bool b:
+                    return b ? 1.0 : 0.0;
                 default:
-                    return double.TryParse(Value.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed)
-                        ? parsed
-                        : defaultValue;
+                    if (!double.TryParse(Value.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out result))
+                    {
+                        return defaultValue;
+                    }
+                    break;
             }
+
+            return (double.IsNaN(result) || double.IsInfinity(result)) ? defaultValue : result;
         }
 
         public bool AsBool(bool defaultValue = false)
@@ -129,7 +142,8 @@ namespace FrcSim.Core
                 case bool b: return b;
                 case long l: return l != 0;
                 case int i: return i != 0;
-                case double d: return Math.Abs(d) > 1e-12;
+                case double d:
+                    return (double.IsNaN(d) || double.IsInfinity(d)) ? defaultValue : Math.Abs(d) > 1e-12;
                 case string s:
                     return bool.TryParse(s, out bool parsed) ? parsed : defaultValue;
                 default:
@@ -145,8 +159,14 @@ namespace FrcSim.Core
                 case long l: return l;
                 case int i: return i;
                 case ulong ul: return unchecked((long)ul);
-                case double d: return (long)d;
-                case float f: return (long)f;
+                case double d:
+                    if (double.IsNaN(d) || double.IsInfinity(d) || d < long.MinValue || d > long.MaxValue)
+                        return defaultValue;
+                    return (long)d;
+                case float f:
+                    if (float.IsNaN(f) || float.IsInfinity(f) || f < long.MinValue || f > long.MaxValue)
+                        return defaultValue;
+                    return (long)f;
                 case bool b: return b ? 1 : 0;
                 default:
                     return long.TryParse(Value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsed)
@@ -211,9 +231,79 @@ namespace FrcSim.Core
             }
         }
 
+        public const int MaxJsonRecursionDepth = 64;
+        public const double DefaultPeriodicSeconds = 0.02;
+
+        /// <summary>
+        /// Validates and builds an NT4 WebSocket URI, enforcing ws/wss scheme and port 1..65535.
+        /// Returns false with a descriptive error instead of throwing UriFormatException.
+        /// </summary>
+        public static bool TryBuildWebSocketUri(
+            out Uri uri,
+            out string error,
+            string urlOverride = null,
+            string host = null,
+            int port = 0,
+            string clientName = null,
+            Func<string, string> envLookup = null)
+        {
+            Func<string, string> getEnv = envLookup ?? Environment.GetEnvironmentVariable;
+            string resolvedClient = !string.IsNullOrWhiteSpace(clientName) ? clientName.Trim() : DefaultClientName;
+
+            string resolvedUrl = !string.IsNullOrWhiteSpace(urlOverride)
+                ? urlOverride.Trim()
+                : getEnv("NT4_URL")?.Trim();
+
+            if (!string.IsNullOrWhiteSpace(resolvedUrl))
+            {
+                if (TryValidateWebSocketUri(resolvedUrl, out uri, out error))
+                {
+                    return true;
+                }
+                return false;
+            }
+
+            string envHost = getEnv("NT4_HOST")?.Trim();
+            string resolvedHost = !string.IsNullOrWhiteSpace(envHost)
+                ? envHost
+                : (!string.IsNullOrWhiteSpace(host) ? host.Trim() : DefaultHost);
+
+            int resolvedPort = DefaultPort;
+            if (port != 0)
+            {
+                if (port < 1 || port > 65535)
+                {
+                    uri = null;
+                    error = $"Invalid NT4 port {port}; port must be in 1..65535.";
+                    return false;
+                }
+                resolvedPort = port;
+            }
+
+            string envPort = getEnv("NT4_PORT")?.Trim();
+            if (!string.IsNullOrWhiteSpace(envPort))
+            {
+                if (!int.TryParse(envPort, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPort) ||
+                    parsedPort < 1 || parsedPort > 65535)
+                {
+                    uri = null;
+                    error = $"Invalid NT4_PORT '{envPort}'; port must be an integer in 1..65535.";
+                    return false;
+                }
+                resolvedPort = parsedPort;
+            }
+
+            string formattedHost = resolvedHost.Contains(":") && !resolvedHost.StartsWith("[", StringComparison.Ordinal)
+                ? $"[{resolvedHost}]"
+                : resolvedHost;
+            string candidate = $"ws://{formattedHost}:{resolvedPort}/nt/{Uri.EscapeDataString(resolvedClient)}";
+            return TryValidateWebSocketUri(candidate, out uri, out error);
+        }
+
         /// <summary>
         /// Resolves NT4 WebSocket URI honoring env vars NT4_URL, NT4_HOST, NT4_PORT, and Inspector overrides.
-        /// Defaults strictly to ws://127.0.0.1:5810/nt/frc-unity-sim (zero hardcoded LAN IPs).
+        /// Validates ws/wss scheme and port 1..65535, falling back cleanly to ws://127.0.0.1:5810/nt/&lt;client&gt;
+        /// instead of throwing an unhandled UriFormatException.
         /// </summary>
         public static Uri BuildWebSocketUri(
             string urlOverride = null,
@@ -222,31 +312,47 @@ namespace FrcSim.Core
             string clientName = null,
             Func<string, string> envLookup = null)
         {
-            Func<string, string> getEnv = envLookup ?? Environment.GetEnvironmentVariable;
-
-            string resolvedUrl = !string.IsNullOrWhiteSpace(urlOverride)
-                ? urlOverride.Trim()
-                : getEnv("NT4_URL")?.Trim();
-
-            if (!string.IsNullOrWhiteSpace(resolvedUrl))
+            if (TryBuildWebSocketUri(out Uri validUri, out _, urlOverride, host, port, clientName, envLookup))
             {
-                return new Uri(resolvedUrl);
-            }
-
-            string envHost = getEnv("NT4_HOST")?.Trim();
-            string resolvedHost = !string.IsNullOrWhiteSpace(envHost)
-                ? envHost
-                : (!string.IsNullOrWhiteSpace(host) ? host.Trim() : DefaultHost);
-
-            int resolvedPort = port > 0 ? port : DefaultPort;
-            string envPort = getEnv("NT4_PORT")?.Trim();
-            if (!string.IsNullOrWhiteSpace(envPort) && int.TryParse(envPort, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPort) && parsedPort > 0)
-            {
-                resolvedPort = parsedPort;
+                return validUri;
             }
 
             string resolvedClient = !string.IsNullOrWhiteSpace(clientName) ? clientName.Trim() : DefaultClientName;
-            return new Uri($"ws://{resolvedHost}:{resolvedPort}/nt/{Uri.EscapeDataString(resolvedClient)}");
+            return new Uri($"ws://{DefaultHost}:{DefaultPort}/nt/{Uri.EscapeDataString(resolvedClient)}");
+        }
+
+        private static bool TryValidateWebSocketUri(string candidate, out Uri uri, out string error)
+        {
+            uri = null;
+            if (string.IsNullOrWhiteSpace(candidate) || !Uri.TryCreate(candidate, UriKind.Absolute, out Uri parsed))
+            {
+                error = $"Invalid NT4 WebSocket URI '{candidate}'.";
+                return false;
+            }
+
+            bool validScheme = string.Equals(parsed.Scheme, "ws", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(parsed.Scheme, "wss", StringComparison.OrdinalIgnoreCase);
+            if (!validScheme)
+            {
+                error = $"Unsupported NT4 URI scheme '{parsed.Scheme}'; expected 'ws' or 'wss'.";
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(parsed.Host))
+            {
+                error = $"NT4 WebSocket URI '{candidate}' is missing a host.";
+                return false;
+            }
+
+            if (parsed.Port < 1 || parsed.Port > 65535)
+            {
+                error = $"NT4 WebSocket URI port {parsed.Port} must be in 1..65535.";
+                return false;
+            }
+
+            uri = parsed;
+            error = null;
+            return true;
         }
 
         public static string BuildSubscribeMessage(
@@ -262,6 +368,10 @@ namespace FrcSim.Core
                 topics = new[] { Nt4Topics.SimPrefix };
             }
 
+            double safePeriodic = (double.IsNaN(periodicSeconds) || double.IsInfinity(periodicSeconds) || periodicSeconds <= 0.0)
+                ? DefaultPeriodicSeconds
+                : periodicSeconds;
+
             var sb = new StringBuilder(160);
             sb.Append("[{\"method\":\"subscribe\",\"params\":{\"topics\":[");
             for (int i = 0; i < topics.Length; i++)
@@ -272,7 +382,7 @@ namespace FrcSim.Core
             sb.Append("],\"subuid\":");
             sb.Append(subUid.ToString(CultureInfo.InvariantCulture));
             sb.Append(",\"options\":{\"periodic\":");
-            sb.Append(periodicSeconds.ToString("0.####", CultureInfo.InvariantCulture));
+            sb.Append(safePeriodic.ToString("0.####", CultureInfo.InvariantCulture));
             sb.Append(",\"all\":");
             sb.Append(all ? "true" : "false");
             sb.Append(",\"topicsonly\":");
@@ -325,6 +435,7 @@ namespace FrcSim.Core
 
         /// <summary>
         /// Decodes one or more NT4 binary value frames from a WebSocket binary payload.
+        /// Skips individual malformed items without aborting valid frames in the same batch.
         /// </summary>
         public static List<Nt4ValueFrame> DecodeValueFrames(byte[] buffer, int offset, int count)
         {
@@ -334,10 +445,10 @@ namespace FrcSim.Core
             {
                 if (rawItems[i] is object[] arr && arr.Length >= 4)
                 {
-                    int topicId = Convert.ToInt32(arr[0], CultureInfo.InvariantCulture);
-                    long timestampUs = Convert.ToInt64(arr[1], CultureInfo.InvariantCulture);
-                    var typeCode = (Nt4TypeCode)Convert.ToInt32(arr[2], CultureInfo.InvariantCulture);
-                    frames.Add(new Nt4ValueFrame(topicId, timestampUs, typeCode, arr[3]));
+                    if (!TryConvertToInt32(arr[0], out int topicId)) continue;
+                    if (!TryConvertToInt64(arr[1], out long timestampUs)) continue;
+                    if (!TryConvertToInt32(arr[2], out int rawTypeCode)) continue;
+                    frames.Add(new Nt4ValueFrame(topicId, timestampUs, (Nt4TypeCode)rawTypeCode, arr[3]));
                 }
             }
             return frames;
@@ -345,6 +456,7 @@ namespace FrcSim.Core
 
         /// <summary>
         /// Parses NT4 server JSON text messages (array of { "method": "...", "params": { ... } }).
+        /// Skips individual malformed entries without aborting valid messages in the same batch.
         /// </summary>
         public static List<Nt4ServerMessage> ParseServerTextMessage(string json)
         {
@@ -375,7 +487,7 @@ namespace FrcSim.Core
 
         private static Nt4ServerMessage ParseMessageObject(Dictionary<string, object> obj)
         {
-            if (!obj.TryGetValue("method", out object methodObj) || !(methodObj is string method))
+            if (!obj.TryGetValue("method", out object methodObj) || !(methodObj is string method) || string.IsNullOrWhiteSpace(method))
             {
                 return null;
             }
@@ -386,13 +498,93 @@ namespace FrcSim.Core
                 if (p.TryGetValue("name", out object nameObj) && nameObj is string name)
                     msg.Name = name;
                 if (p.TryGetValue("id", out object idObj) && idObj != null)
-                    msg.Id = Convert.ToInt32(idObj, CultureInfo.InvariantCulture);
+                {
+                    if (!TryConvertToInt32(idObj, out int parsedId))
+                        return null;
+                    msg.Id = parsedId;
+                }
                 if (p.TryGetValue("type", out object typeObj) && typeObj is string type)
                     msg.Type = type;
                 if (p.TryGetValue("pubuid", out object pubObj) && pubObj != null)
-                    msg.PubUid = Convert.ToInt32(pubObj, CultureInfo.InvariantCulture);
+                {
+                    if (!TryConvertToInt32(pubObj, out int parsedPubUid))
+                        return null;
+                    msg.PubUid = parsedPubUid;
+                }
             }
             return msg;
+        }
+
+        private static bool TryConvertToInt32(object value, out int result)
+        {
+            result = 0;
+            if (value == null) return false;
+            try
+            {
+                switch (value)
+                {
+                    case int i:
+                        result = i;
+                        return true;
+                    case long l:
+                        if (l < int.MinValue || l > int.MaxValue) return false;
+                        result = (int)l;
+                        return true;
+                    case ulong ul:
+                        if (ul > int.MaxValue) return false;
+                        result = (int)ul;
+                        return true;
+                    case double d:
+                        if (double.IsNaN(d) || double.IsInfinity(d) || d < int.MinValue || d > int.MaxValue) return false;
+                        result = (int)d;
+                        return true;
+                    case float f:
+                        if (float.IsNaN(f) || float.IsInfinity(f) || f < int.MinValue || f > int.MaxValue) return false;
+                        result = (int)f;
+                        return true;
+                    default:
+                        return int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool TryConvertToInt64(object value, out long result)
+        {
+            result = 0;
+            if (value == null) return false;
+            try
+            {
+                switch (value)
+                {
+                    case long l:
+                        result = l;
+                        return true;
+                    case int i:
+                        result = i;
+                        return true;
+                    case ulong ul:
+                        result = unchecked((long)ul);
+                        return true;
+                    case double d:
+                        if (double.IsNaN(d) || double.IsInfinity(d) || d < long.MinValue || d > long.MaxValue) return false;
+                        result = (long)d;
+                        return true;
+                    case float f:
+                        if (float.IsNaN(f) || float.IsInfinity(f) || f < long.MinValue || f > long.MaxValue) return false;
+                        result = (long)f;
+                        return true;
+                    default:
+                        return long.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out result);
+                }
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static object NormalizeForTypeCode(Nt4TypeCode typeCode, object value)
@@ -480,11 +672,13 @@ namespace FrcSim.Core
         {
             private readonly string _src;
             private int _pos;
+            private int _depth;
 
             public MiniJsonReader(string src)
             {
                 _src = src;
                 _pos = 0;
+                _depth = 0;
             }
 
             public object ReadValue()
@@ -510,69 +704,93 @@ namespace FrcSim.Core
 
             private Dictionary<string, object> ReadObject()
             {
-                var dict = new Dictionary<string, object>();
-                _pos++; // '{'
-                SkipWhitespace();
-                if (_pos < _src.Length && _src[_pos] == '}')
+                if (++_depth > MaxJsonRecursionDepth)
                 {
-                    _pos++;
-                    return dict;
+                    throw new FormatException($"Maximum JSON recursion depth ({MaxJsonRecursionDepth}) exceeded.");
                 }
 
-                while (_pos < _src.Length)
+                try
                 {
+                    var dict = new Dictionary<string, object>();
+                    _pos++; // '{'
                     SkipWhitespace();
-                    string key = ReadString();
-                    SkipWhitespace();
-                    if (_pos >= _src.Length || _src[_pos] != ':')
-                        throw new FormatException($"Expected ':' at index {_pos}.");
-                    _pos++;
-                    object val = ReadValue();
-                    dict[key] = val;
-                    SkipWhitespace();
-                    if (_pos < _src.Length && _src[_pos] == ',')
-                    {
-                        _pos++;
-                        continue;
-                    }
                     if (_pos < _src.Length && _src[_pos] == '}')
                     {
                         _pos++;
                         return dict;
                     }
-                    throw new FormatException($"Expected ',' or '}}' at index {_pos}.");
+
+                    while (_pos < _src.Length)
+                    {
+                        SkipWhitespace();
+                        string key = ReadString();
+                        SkipWhitespace();
+                        if (_pos >= _src.Length || _src[_pos] != ':')
+                            throw new FormatException($"Expected ':' at index {_pos}.");
+                        _pos++;
+                        object val = ReadValue();
+                        dict[key] = val;
+                        SkipWhitespace();
+                        if (_pos < _src.Length && _src[_pos] == ',')
+                        {
+                            _pos++;
+                            continue;
+                        }
+                        if (_pos < _src.Length && _src[_pos] == '}')
+                        {
+                            _pos++;
+                            return dict;
+                        }
+                        throw new FormatException($"Expected ',' or '}}' at index {_pos}.");
+                    }
+                    throw new FormatException("Unterminated JSON object.");
                 }
-                throw new FormatException("Unterminated JSON object.");
+                finally
+                {
+                    _depth--;
+                }
             }
 
             private List<object> ReadArray()
             {
-                var list = new List<object>();
-                _pos++; // '['
-                SkipWhitespace();
-                if (_pos < _src.Length && _src[_pos] == ']')
+                if (++_depth > MaxJsonRecursionDepth)
                 {
-                    _pos++;
-                    return list;
+                    throw new FormatException($"Maximum JSON recursion depth ({MaxJsonRecursionDepth}) exceeded.");
                 }
 
-                while (_pos < _src.Length)
+                try
                 {
-                    list.Add(ReadValue());
+                    var list = new List<object>();
+                    _pos++; // '['
                     SkipWhitespace();
-                    if (_pos < _src.Length && _src[_pos] == ',')
-                    {
-                        _pos++;
-                        continue;
-                    }
                     if (_pos < _src.Length && _src[_pos] == ']')
                     {
                         _pos++;
                         return list;
                     }
-                    throw new FormatException($"Expected ',' or ']' at index {_pos}.");
+
+                    while (_pos < _src.Length)
+                    {
+                        list.Add(ReadValue());
+                        SkipWhitespace();
+                        if (_pos < _src.Length && _src[_pos] == ',')
+                        {
+                            _pos++;
+                            continue;
+                        }
+                        if (_pos < _src.Length && _src[_pos] == ']')
+                        {
+                            _pos++;
+                            return list;
+                        }
+                        throw new FormatException($"Expected ',' or ']' at index {_pos}.");
+                    }
+                    throw new FormatException("Unterminated JSON array.");
                 }
-                throw new FormatException("Unterminated JSON array.");
+                finally
+                {
+                    _depth--;
+                }
             }
 
             private string ReadString()

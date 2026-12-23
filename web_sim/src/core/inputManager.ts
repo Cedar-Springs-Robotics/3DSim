@@ -3,9 +3,25 @@ import {
   PRECISION_SPEED_SCALE,
   SPEED_PROFILES,
 } from './constants';
-import type { CameraId, DriveCommand, DriveMode, SpeedProfile } from './types';
+import type {
+  CameraId,
+  DriveCommand,
+  DriveMode,
+  GamepadCalibration,
+  SpeedProfile,
+} from './types';
 
-export type ModalOverlayState = 'none' | 'confirm' | 'training';
+export type ModalOverlayState = 'none' | 'confirm' | 'training' | 'gamepad' | 'auton';
+
+export const GAMEPAD_CAL_STORAGE_KEY = 'frc_sim_gamepad_cal_v1';
+
+export const DEFAULT_GAMEPAD_CALIBRATION: GamepadCalibration = {
+  deadband: 0.08,
+  expo: 1.0,
+  invertX: false,
+  invertY: false,
+  invertRot: false,
+};
 
 export interface InputCallbacks {
   onSelectCamera: (camera: CameraId) => void;
@@ -13,6 +29,7 @@ export interface InputCallbacks {
   onToggleFieldRelative: () => void;
   onReset: () => void;
   onToggleTrainingDrawer?: () => void;
+  onToggleMiniMap?: () => void;
   onRestartScenario?: () => void;
   onEscape?: () => void;
   onCycleDriveMode?: () => void;
@@ -35,9 +52,35 @@ const KEY_TO_CAMERA: Record<string, CameraId> = {
   Digit0: 'overhead',
 };
 
-function applyDeadband(val: number, deadband = 0.08): number {
-  if (Math.abs(val) < deadband) return 0;
-  return ((Math.abs(val) - deadband) / (1 - deadband)) * Math.sign(val);
+/**
+ * Applies symmetric deadband, NaN/Infinity clamping to [-1, 1], and exponential response curve.
+ */
+export function applyDeadband(val: number, deadband = 0.08, expo = 1.0): number {
+  if (!Number.isFinite(val)) return 0;
+  const clamped = Math.max(-1, Math.min(1, val));
+  const db = Number.isFinite(deadband) ? Math.max(0, Math.min(0.95, deadband)) : 0.08;
+  const abs = Math.abs(clamped);
+  if (abs < db) return 0;
+  const linear = (abs - db) / (1 - db);
+  const exp = Number.isFinite(expo) ? Math.max(1.0, Math.min(2.5, expo)) : 1.0;
+  return Math.sign(clamped) * Math.pow(linear, exp);
+}
+
+export function sanitizeGamepadCalibration(
+  raw: Partial<GamepadCalibration> | null | undefined,
+): GamepadCalibration {
+  const base = { ...DEFAULT_GAMEPAD_CALIBRATION };
+  if (!raw || typeof raw !== 'object') return base;
+  if (typeof raw.deadband === 'number' && Number.isFinite(raw.deadband)) {
+    base.deadband = Math.max(0.02, Math.min(0.25, Number(raw.deadband.toFixed(2))));
+  }
+  if (typeof raw.expo === 'number' && Number.isFinite(raw.expo)) {
+    base.expo = Math.max(1.0, Math.min(2.5, Number(raw.expo.toFixed(2))));
+  }
+  if (typeof raw.invertX === 'boolean') base.invertX = raw.invertX;
+  if (typeof raw.invertY === 'boolean') base.invertY = raw.invertY;
+  if (typeof raw.invertRot === 'boolean') base.invertRot = raw.invertRot;
+  return base;
 }
 
 /**
@@ -54,28 +97,107 @@ export class InputManager {
   private overrideArcade: { throttle: number; turn: number } | null = null;
   private overrideTank: { leftTrack: number; rightTrack: number } | null = null;
 
+  // Virtual touch joystick state (lx/ly = left stick [-1..1], rx/ry = right stick [-1..1])
+  private touchInput = { lx: 0, ly: 0, rx: 0, ry: 0 };
+  private touchPrecision = false;
+
+  // Persisted gamepad calibration
+  private gamepadCal: GamepadCalibration = { ...DEFAULT_GAMEPAD_CALIBRATION };
+
   private callbacks: InputCallbacks;
   private boundKeyDown: (e: KeyboardEvent) => void;
   private boundKeyUp: (e: KeyboardEvent) => void;
   private boundBlur: () => void;
+  private boundVisibilityChange: () => void;
 
   constructor(callbacks: InputCallbacks) {
     this.callbacks = callbacks;
     this.boundKeyDown = this.handleKeyDown.bind(this);
     this.boundKeyUp = this.handleKeyUp.bind(this);
     this.boundBlur = () => this.pressedKeys.clear();
+    this.boundVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.pressedKeys.clear();
+      }
+    };
+    this.loadGamepadCalibration();
+  }
+
+  private loadGamepadCalibration(): void {
+    try {
+      if (typeof window === 'undefined' || !('localStorage' in window) || !window.localStorage) {
+        return;
+      }
+      const raw = window.localStorage.getItem(GAMEPAD_CAL_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<GamepadCalibration>;
+      this.gamepadCal = sanitizeGamepadCalibration(parsed);
+    } catch {
+      // Ignore corrupt or blocked localStorage
+    }
+  }
+
+  private saveGamepadCalibration(): void {
+    try {
+      if (typeof window !== 'undefined' && 'localStorage' in window && window.localStorage) {
+        window.localStorage.setItem(GAMEPAD_CAL_STORAGE_KEY, JSON.stringify(this.gamepadCal));
+      }
+    } catch {
+      // Ignore storage quota or security errors
+    }
+  }
+
+  public getGamepadCalibration(): GamepadCalibration {
+    return { ...this.gamepadCal };
+  }
+
+  public setGamepadCalibration(partial: Partial<GamepadCalibration>): GamepadCalibration {
+    this.gamepadCal = sanitizeGamepadCalibration({ ...this.gamepadCal, ...partial });
+    this.saveGamepadCalibration();
+    return { ...this.gamepadCal };
+  }
+
+  public resetGamepadCalibration(): GamepadCalibration {
+    this.gamepadCal = { ...DEFAULT_GAMEPAD_CALIBRATION };
+    this.saveGamepadCalibration();
+    return { ...this.gamepadCal };
+  }
+
+  public setTouchInput(lx: number, ly: number, rx = 0, ry = 0): void {
+    const clampAxis = (v: number) => (Number.isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0);
+    this.touchInput = {
+      lx: clampAxis(lx),
+      ly: clampAxis(ly),
+      rx: clampAxis(rx),
+      ry: clampAxis(ry),
+    };
+  }
+
+  public setTouchPrecision(active: boolean): void {
+    this.touchPrecision = active;
+  }
+
+  public clearTouchInput(): void {
+    this.touchInput = { lx: 0, ly: 0, rx: 0, ry: 0 };
+    this.touchPrecision = false;
   }
 
   public attach(): void {
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    }
   }
 
   public detach(): void {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    }
   }
 
   public getDriveMode(): DriveMode {
@@ -264,6 +386,12 @@ export class InputManager {
       return;
     }
 
+    if (e.code === 'KeyN') {
+      e.preventDefault();
+      this.callbacks.onToggleMiniMap?.();
+      return;
+    }
+
     if (e.code === 'Enter') {
       e.preventDefault();
       this.callbacks.onRestartScenario?.();
@@ -339,11 +467,23 @@ export class InputManager {
     }
 
     const precision =
-      this.pressedKeys.has('ShiftLeft') || this.pressedKeys.has('ShiftRight')
+      this.pressedKeys.has('ShiftLeft') ||
+      this.pressedKeys.has('ShiftRight') ||
+      this.touchPrecision
         ? PRECISION_SPEED_SCALE
         : 1.0;
 
-    // 2. Tank Drive Mode: W/S = Left Track, ArrowUp/ArrowDown or I/K = Right Track; Gamepad L-Y + R-Y
+    const cal = this.gamepadCal;
+    const invX = cal.invertX ? -1 : 1;
+    const invY = cal.invertY ? -1 : 1;
+    const invRot = cal.invertRot ? -1 : 1;
+    const hasTouch =
+      Math.abs(this.touchInput.lx) > 0.01 ||
+      Math.abs(this.touchInput.ly) > 0.01 ||
+      Math.abs(this.touchInput.rx) > 0.01 ||
+      Math.abs(this.touchInput.ry) > 0.01;
+
+    // 2. Tank Drive Mode: W/S = Left Track, ArrowUp/ArrowDown or I/K = Right Track; Touch / Gamepad L-Y + R-Y
     if (this.driveMode === 'tank') {
       let leftTrack = 0;
       let rightTrack = 0;
@@ -352,14 +492,19 @@ export class InputManager {
       if (this.pressedKeys.has('ArrowUp') || this.pressedKeys.has('KeyI')) rightTrack += 1;
       if (this.pressedKeys.has('ArrowDown') || this.pressedKeys.has('KeyK')) rightTrack -= 1;
 
+      if (leftTrack === 0 && rightTrack === 0 && hasTouch) {
+        leftTrack = this.touchInput.ly;
+        rightTrack = this.touchInput.ry;
+      }
+
       leftTrack *= precision;
       rightTrack *= precision;
 
       if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
         for (const pad of navigator.getGamepads()) {
           if (!pad || !pad.connected) continue;
-          const gL = applyDeadband(-(pad.axes[1] ?? 0));
-          const gR = applyDeadband(-(pad.axes[3] ?? 0));
+          const gL = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
+          const gR = applyDeadband(-(pad.axes[3] ?? 0) * invY, cal.deadband, cal.expo);
           if (Math.abs(gL) > 0 || Math.abs(gR) > 0) {
             leftTrack = gL * precision;
             rightTrack = gR * precision;
@@ -403,14 +548,21 @@ export class InputManager {
         turn -= 1;
       }
 
+      if (throttle === 0 && turn === 0 && hasTouch) {
+        throttle = this.touchInput.ly;
+        turn = Math.abs(this.touchInput.rx) > 0.02 ? -this.touchInput.rx : -this.touchInput.lx;
+      }
+
       throttle *= precision;
       turn *= precision;
 
       if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
         for (const pad of navigator.getGamepads()) {
           if (!pad || !pad.connected) continue;
-          const gThrottle = applyDeadband(-(pad.axes[1] ?? 0));
-          const gTurn = applyDeadband(-(pad.axes[2] ?? pad.axes[0] ?? 0));
+          const gThrottle = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
+          const rawTurnAxis =
+            Math.abs(pad.axes[2] ?? 0) > 0.05 ? (pad.axes[2] ?? 0) : (pad.axes[0] ?? 0);
+          const gTurn = applyDeadband(-rawTurnAxis * invRot, cal.deadband, cal.expo);
           if (Math.abs(gThrottle) > 0 || Math.abs(gTurn) > 0) {
             throttle = gThrottle * precision;
             turn = gTurn * precision;
@@ -445,6 +597,12 @@ export class InputManager {
     if (this.pressedKeys.has('KeyQ')) rot += 1;
     if (this.pressedKeys.has('KeyE')) rot -= 1;
 
+    if (fwd === 0 && strafe === 0 && rot === 0 && hasTouch) {
+      fwd = this.touchInput.ly;
+      strafe = -this.touchInput.lx;
+      rot = -this.touchInput.rx;
+    }
+
     const mag = Math.hypot(fwd, strafe);
     if (mag > 1) {
       fwd /= mag;
@@ -459,9 +617,14 @@ export class InputManager {
       const pads = navigator.getGamepads();
       for (const pad of pads) {
         if (!pad || !pad.connected) continue;
-        const gFwd = applyDeadband(-(pad.axes[1] ?? 0));
-        const gStrafe = applyDeadband(-(pad.axes[0] ?? 0));
-        const gRot = applyDeadband(-(pad.axes[2] ?? 0));
+        let gFwd = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
+        let gStrafe = applyDeadband(-(pad.axes[0] ?? 0) * invX, cal.deadband, cal.expo);
+        const gMag = Math.hypot(gFwd, gStrafe);
+        if (gMag > 1) {
+          gFwd /= gMag;
+          gStrafe /= gMag;
+        }
+        const gRot = applyDeadband(-(pad.axes[2] ?? 0) * invRot, cal.deadband, cal.expo);
         if (Math.abs(gFwd) > 0 || Math.abs(gStrafe) > 0 || Math.abs(gRot) > 0) {
           vx = gFwd * maxLin * precision;
           vy = gStrafe * maxLin * precision;

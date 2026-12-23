@@ -12,16 +12,31 @@ import { chromium } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const WEB_URL = process.env.WEB_URL || 'http://127.0.0.1:5173';
-const REPO_ROOT = '/Users/brent/Projects/FRC-SIM';
+const VERIFY_ONLY = process.argv.includes('--verify-only') || process.env.QA_VERIFY_ONLY === '1';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MEDIA_DIR = path.join(REPO_ROOT, 'docs', 'media');
 const RAW_VIDEO_DIR = path.join(REPO_ROOT, 'qa', 'videos-raw');
 const KEYFRAME_DIR = path.join(REPO_ROOT, 'qa', 'keyframes');
 
-fs.mkdirSync(MEDIA_DIR, { recursive: true });
-fs.mkdirSync(RAW_VIDEO_DIR, { recursive: true });
-fs.mkdirSync(KEYFRAME_DIR, { recursive: true });
+if (!VERIFY_ONLY) {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  fs.mkdirSync(RAW_VIDEO_DIR, { recursive: true });
+  fs.mkdirSync(KEYFRAME_DIR, { recursive: true });
+}
+
+function cleanupTempDirs() {
+  if (process.env.QA_KEEP_TEMP === '1') return;
+  for (const dir of [RAW_VIDEO_DIR, KEYFRAME_DIR]) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -39,18 +54,28 @@ function wrapDeg(deg) {
   return d;
 }
 
+function getChromeArgs() {
+  const angleArgs =
+    process.platform === 'darwin'
+      ? ['--use-gl=angle', '--use-angle=metal']
+      : ['--use-gl=angle', '--use-angle=swiftshader'];
+  return [
+    ...angleArgs,
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--autoplay-policy=no-user-gesture-required',
+  ];
+}
+
 function launchChrome() {
-  return chromium.launch({
-    channel: 'chrome',
+  const launchOpts = {
     headless: true,
-    args: [
-      '--use-gl=angle',
-      '--use-angle=metal',
-      '--enable-webgl',
-      '--ignore-gpu-blocklist',
-      '--autoplay-policy=no-user-gesture-required',
-    ],
-  });
+    args: getChromeArgs(),
+  };
+  if (process.platform === 'darwin' || process.env.QA_CHROME_CHANNEL) {
+    launchOpts.channel = process.env.QA_CHROME_CHANNEL || 'chrome';
+  }
+  return chromium.launch(launchOpts);
 }
 
 function attachStrictErrorListeners(page, label, errors) {
@@ -86,6 +111,7 @@ async function waitForLiveSim(page) {
     null,
     { timeout: 20000 }
   );
+  await page.evaluate(() => window.__FRC_SIM__?.dismissOnboarding?.());
   await sleep(650);
   await page.mouse.click(640, 360);
 }
@@ -370,8 +396,8 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   await page.evaluate(() => window.__FRC_SIM__.setCamera('overhead'));
   await page.evaluate(() => window.__FRC_SIM__.focusRobot(-4.6, 5.2, 5.6));
   await sleep(220);
-  await page.screenshot({ path: path.join(MEDIA_DIR, '07-training-figure8-slalom.png') });
-  console.log(`[qa] Captured 07-training-figure8-slalom.png (progress=${(await getScenarioState(page)).progressLabel})`);
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '07-training-figure8-slalom.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 07-training-figure8-slalom.png (progress=${(await getScenarioState(page)).progressLabel})`);
 
   // Finish passing Gate 2 -> verify counter advances to >= 2
   await driveToPose(page, 6.8, 5.45, -30, { posTol: 0.45, maxSpeed: 3.4, stopAtEnd: true });
@@ -407,9 +433,9 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   while (performance.now() - dockWaitStart < 4000) {
     dockSt = await getScenarioState(page);
     if (!capturedDockShot && dockSt.progressIndex === 0 && dockSt.dockHoldProgress >= 0.35) {
-      await page.screenshot({ path: path.join(MEDIA_DIR, '08-training-precision-dock.png') });
+      if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '08-training-precision-dock.png') });
       capturedDockShot = true;
-      console.log(`[qa] Captured 08-training-precision-dock.png (hold=${(dockSt.dockHoldProgress * 100).toFixed(0)}%, aligned=${dockSt.dockAligned})`);
+      console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 08-training-precision-dock.png (hold=${(dockSt.dockHoldProgress * 100).toFixed(0)}%, aligned=${dockSt.dockAligned})`);
     }
     if (dockSt.progressIndex >= 1) {
       dock1Locked = true;
@@ -547,7 +573,7 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
     onTick: async (st) => {
       if (!capturedCycleShot && st.renderedPose.wpiX < 3.45) {
         // Capture mid-delivery with robot pushing Note toward glowing emerald Blue Scoring Zone
-        await page.screenshot({ path: path.join(MEDIA_DIR, '10-training-cycle-rush.png') });
+        if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '10-training-cycle-rush.png') });
         capturedCycleShot = true;
       }
       return st.training.scoredPieces >= 1;
@@ -563,8 +589,8 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   // Retake 10-training-cycle-rush.png right after scoring Note 1 so HUD shows Scored 1/3 + Note inside glowing zone + remaining 2 Notes!
   await page.evaluate(() => window.__FRC_SIM__.focusRobot(2.4, 4.6, 5.2));
   await sleep(220);
-  await page.screenshot({ path: path.join(MEDIA_DIR, '10-training-cycle-rush.png') });
-  console.log(`[qa] Captured 10-training-cycle-rush.png (${crAfter.progressLabel})`);
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '10-training-cycle-rush.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 10-training-cycle-rush.png (${crAfter.progressLabel})`);
 
   report.cycleRush = {
     autoPhysicsMode: true,
@@ -596,8 +622,8 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   await page.evaluate(() => window.__FRC_SIM__.setCamera('overhead'));
   await page.evaluate(() => window.__FRC_SIM__.focusRobot(-2.2, 6.2, 6.8));
   await sleep(220);
-  await page.screenshot({ path: path.join(MEDIA_DIR, '09-training-defense-gauntlet.png') });
-  console.log(`[qa] Captured 09-training-defense-gauntlet.png (defenders moved dy=${defMove0.toFixed(2)}m, ${defMove1.toFixed(2)}m)`);
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '09-training-defense-gauntlet.png') });
+  console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 09-training-defense-gauntlet.png (defenders moved dy=${defMove0.toFixed(2)}m, ${defMove1.toFixed(2)}m)`);
 
   // Deliberately drive into patrolling Red Defender 1 at wx=6.4 to verify +3.0s Defender Foul penalty!
   const targetDefY = (await getScenarioState(page)).defenders[0].wpiY;
@@ -766,14 +792,20 @@ async function main() {
   const errors = [];
   const report = {
     webUrl: WEB_URL,
+    verifyOnly: VERIFY_ONLY,
     consoleOrPageErrors: errors,
   };
   const browser = await launchChrome();
   try {
     await runTrainingVerificationAndScreenshots(browser, errors, report);
-    await recordTrainingShowcaseVideo(browser, errors, report);
+    if (!VERIFY_ONLY) {
+      await recordTrainingShowcaseVideo(browser, errors, report);
+    } else {
+      console.log('\n[qa] --verify-only enabled: skipping video re-encoding & media overwrites.');
+    }
   } finally {
     await browser.close();
+    cleanupTempDirs();
   }
 
   console.log('\n=== QA TRAINING REPORT ===');

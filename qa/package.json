@@ -8,7 +8,9 @@
     "probe:nt4": "node nt4_probe.mjs",
     "verify:browser": "node verify_and_capture.mjs",
     "verify:training": "node verify_training.mjs",
-    "verify:auton": "node verify_auton_and_drive.mjs"
+    "verify:auton": "node verify_auton_and_drive.mjs",
+    "verify:features": "node verify_features.mjs",
+    "verify:all": "node nt4_probe.mjs && node verify_and_capture.mjs --verify-only && node verify_training.mjs --verify-only && node verify_auton_and_drive.mjs --verify-only && node verify_features.mjs --verify-only"
   },
   "dependencies": {
     "@msgpack/msgpack": "^3.0.0",

@@ -103,5 +103,30 @@ namespace FrcSim.Tests
             Assert.Equal(20f, AxisConverterCore.ShortestAngleDeltaDegrees(170f, -170f), 3);
             Assert.Equal(-20f, AxisConverterCore.ShortestAngleDeltaDegrees(-170f, 170f), 3);
         }
+
+        [Fact]
+        public void DefaultWheelRadius_MatchesRevMaxSwerveThreeInchWheel()
+        {
+            Assert.Equal(0.0381, AxisConverterCore.DefaultWheelRadiusMeters, 6);
+        }
+
+        [Fact]
+        public void MathPrimitives_GuardAgainstNaNAndInfinity()
+        {
+            Assert.Equal(0.0, AxisConverterCore.NormalizeAngleDegrees(double.NaN), 6);
+            Assert.Equal(0.0, AxisConverterCore.NormalizeAngleDegrees(double.PositiveInfinity), 6);
+            Assert.Equal(0.0, AxisConverterCore.NormalizeAngleDegrees(double.NegativeInfinity), 6);
+
+            Assert.Equal(0.0, AxisConverterCore.WheelRollDeltaRadians(double.NaN, 0.0381, 0.02), 6);
+            Assert.Equal(0.0, AxisConverterCore.WheelRollDeltaRadians(2.0, 0.0381, double.PositiveInfinity), 6);
+            Assert.Throws<ArgumentOutOfRangeException>(() => AxisConverterCore.WheelRollDeltaRadians(1.0, double.NaN, 0.02));
+            Assert.Throws<ArgumentOutOfRangeException>(() => AxisConverterCore.WheelRollDeltaRadians(1.0, double.PositiveInfinity, 0.02));
+
+            var a = new SimVector3(1f, 2f, 3f);
+            var b = new SimVector3(5f, 6f, 7f);
+            Assert.Equal(a, SimVector3.Lerp(a, b, float.NaN));
+            Assert.Equal(a, SimVector3.Lerp(a, b, float.NegativeInfinity));
+            Assert.Equal(b, SimVector3.Lerp(a, b, float.PositiveInfinity));
+        }
     }
 }

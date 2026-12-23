@@ -5,12 +5,15 @@ import {
   BLUE_AMP_WPI,
   BLUE_SPEAKER_WPI,
   RED_AMP_WPI,
+  RED_AUTO_LEAVE_X_M,
   RED_SPEAKER_WPI,
   SPEAKER_SCORE_RANGE_M,
   TELEOP_DURATION_SEC,
 } from './constants';
 import { wrapAngleDeg } from './axisConverter';
+import { sanitizeCustomWaypoints, type CustomAutonWaypoint } from './customAuton';
 import type {
+  AllianceColor,
   AutonId,
   DriveCommand,
   DriveMode,
@@ -86,7 +89,7 @@ const AUTON_DEFS: Record<AutonId, AutonRoutineDef> = {
     steps: [
       { kind: 'drive', label: 'Driving to Blue Amp', x: 2.4, y: 7.45, headingDeg: 90 },
       { kind: 'score-amp', label: 'Scoring Preload into Blue Amp', durationSec: 0.35 },
-      { kind: 'drive', label: 'Driving to North Wing Note', x: 3.65, y: 5.9, headingDeg: 0 },
+      { kind: 'drive', label: 'Driving to North Wing Note', x: 4.25, y: 4.78, headingDeg: 0 },
       { kind: 'intake', label: 'Intaking North Wing Note', durationSec: 0.3 },
       { kind: 'drive', label: 'Aligning to Blue Speaker', x: 2.1, y: 4.8, headingDeg: 165 },
       { kind: 'shoot-speaker', label: 'Shooting 2nd Note Speaker', durationSec: 0.35 },
@@ -111,8 +114,10 @@ export class LocalMatchEngine {
   private phase: MatchPhase = 'STANDBY';
   private timeRemaining = 0;
   private fullMatchMode = false;
+  private alliance: AllianceColor = 'blue';
 
   private autonSelected: AutonId = 'two-piece-center';
+  private customSteps: AutonStepDef[] | null = null;
   private autonStep = 'Idle';
   private autonStepIndex = 0;
   private autonStepTimer = 0;
@@ -130,6 +135,40 @@ export class LocalMatchEngine {
   private leaveBonus = false;
   private lastEvent = '';
   private lastEventSeq = 0;
+
+  public setAlliance(alliance: AllianceColor): void {
+    this.alliance = alliance;
+  }
+
+  public getAlliance(): AllianceColor {
+    return this.alliance;
+  }
+
+  public isCustomAutonActive(): boolean {
+    return this.customSteps !== null && this.phase === 'AUTON';
+  }
+
+  /**
+   * Mirrors live NT4 match state into the local engine so a brief >2s NT4 blip
+   * never resets the scoreboard to STANDBY/0.
+   */
+  public syncFromSnapshot(snap: MatchStateSnapshot): void {
+    this.phase = snap.phase;
+    this.timeRemaining = Number.isFinite(snap.timeRemaining) ? Math.max(0, snap.timeRemaining) : 0;
+    this.autonSelected = snap.autonSelected;
+    this.autonStep = snap.autonStep;
+    this.driveMode = snap.driveMode;
+    this.speedProfile = snap.speedProfile;
+    this.hasGamePiece = snap.hasGamePiece;
+    this.totalScore = snap.totalScore;
+    this.autoScore = snap.autoScore;
+    this.teleopScore = snap.teleopScore;
+    this.speakerCount = snap.speakerCount;
+    this.ampCount = snap.ampCount;
+    this.leaveBonus = snap.leaveBonus;
+    this.lastEvent = snap.lastEvent;
+    this.lastEventSeq = Math.max(this.lastEventSeq, snap.lastEventSeq);
+  }
 
   public getAutonStartPose(id: AutonId = this.autonSelected): AutonStartPose {
     return { ...AUTON_DEFS[id].startPose };
@@ -188,6 +227,7 @@ export class LocalMatchEngine {
     this.phase = 'STANDBY';
     this.timeRemaining = 0;
     this.fullMatchMode = false;
+    this.customSteps = null;
     this.autonStep = 'Idle';
     this.autonStepIndex = 0;
     this.autonStepTimer = 0;
@@ -199,6 +239,7 @@ export class LocalMatchEngine {
   public startAuton(fullMatch = false): AutonStartPose {
     const def = AUTON_DEFS[this.autonSelected];
     this.resetScores();
+    this.customSteps = null;
     this.phase = 'AUTON';
     this.timeRemaining = AUTON_DURATION_SEC;
     this.fullMatchMode = fullMatch;
@@ -210,6 +251,66 @@ export class LocalMatchEngine {
     return { ...def.startPose };
   }
 
+  /**
+   * Starts a user-authored custom autonomous waypoint path immediately.
+   */
+  public startCustomAuton(
+    waypoints: ReadonlyArray<CustomAutonWaypoint>,
+    preload = true,
+  ): AutonStartPose {
+    const clean = sanitizeCustomWaypoints(waypoints);
+    if (clean.length === 0) {
+      return this.startAuton(false);
+    }
+
+    const start = clean[0];
+    const steps: AutonStepDef[] = [];
+    clean.forEach((wp, idx) => {
+      const wpNum = idx + 1;
+      if (idx > 0) {
+        steps.push({
+          kind: 'drive',
+          label: `Custom WP ${wpNum}/${clean.length} (${wp.x.toFixed(1)}, ${wp.y.toFixed(1)})`,
+          x: wp.x,
+          y: wp.y,
+          headingDeg: wp.headingDeg,
+        });
+      }
+      if (wp.action === 'intake') {
+        steps.push({ kind: 'intake', label: `Custom WP ${wpNum}: Intake Note`, durationSec: 0.3 });
+      } else if (wp.action === 'shoot-speaker') {
+        steps.push({
+          kind: 'shoot-speaker',
+          label: `Custom WP ${wpNum}: Shoot Speaker`,
+          durationSec: 0.35,
+        });
+      } else if (wp.action === 'score-amp') {
+        steps.push({
+          kind: 'score-amp',
+          label: `Custom WP ${wpNum}: Score Amp`,
+          durationSec: 0.35,
+        });
+      }
+    });
+
+    this.resetScores();
+    this.customSteps = steps;
+    this.phase = 'AUTON';
+    this.timeRemaining = AUTON_DURATION_SEC;
+    this.fullMatchMode = false;
+    this.autonStepIndex = 0;
+    this.autonStepTimer = 0;
+    this.autonActionDone = false;
+    this.hasGamePiece = preload;
+    this.autonStep = steps[0]?.label ?? 'Custom Auton Ready';
+    return {
+      x: start.x,
+      y: start.y,
+      headingDeg: start.headingDeg,
+      preload,
+    };
+  }
+
   public startMatch(): AutonStartPose {
     return this.startAuton(true);
   }
@@ -218,6 +319,7 @@ export class LocalMatchEngine {
     this.phase = 'TELEOP';
     this.timeRemaining = TELEOP_DURATION_SEC;
     this.fullMatchMode = false;
+    this.customSteps = null;
     this.autonStep = 'Teleop Driver Control';
   }
 
@@ -315,17 +417,19 @@ export class LocalMatchEngine {
     let intakedInAuton = false;
 
     if (this.phase === 'AUTON') {
-      // Check Auto Leave Bonus (crossing wx >= 3.3 m once per match)
-      if (!this.leaveBonus && robotX >= AUTO_LEAVE_X_M) {
+      // Check Alliance-aware Auto Leave Bonus (Blue: x >= 3.3 m, Red: x <= 13.16 m)
+      const crossedLeaveLine =
+        this.alliance === 'red' ? robotX <= RED_AUTO_LEAVE_X_M : robotX >= AUTO_LEAVE_X_M;
+      if (!this.leaveBonus && crossedLeaveLine) {
         this.leaveBonus = true;
         this.autoScore += 2;
         this.totalScore += 2;
         this.emitEvent('+2 LEAVE BONUS!');
       }
 
-      // Advance active Autonomous routine
-      const def = AUTON_DEFS[this.autonSelected];
-      const stepDef = def.steps[this.autonStepIndex];
+      // Advance active Autonomous routine (built-in or Custom Path Builder)
+      const activeSteps = this.customSteps ?? AUTON_DEFS[this.autonSelected].steps;
+      const stepDef = activeSteps[this.autonStepIndex];
 
       if (!stepDef) {
         this.autonStep = 'Auton Complete';
@@ -427,6 +531,7 @@ export class LocalMatchEngine {
           this.emitEvent('TELEOP STARTED!');
         } else {
           this.phase = 'FINISHED';
+          this.customSteps = null;
           this.autonStep = 'Auton Finished';
         }
       }

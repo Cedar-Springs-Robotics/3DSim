@@ -1,4 +1,8 @@
 import './styles.css';
+import {
+  exportCustomAutonToJava,
+  type CustomAutonWaypoint,
+} from './core/customAuton';
 import type {
   AllianceColor,
   AutonId,
@@ -6,6 +10,8 @@ import type {
   CadScalePreset,
   CameraId,
   DriveMode,
+  GamepadCalibration,
+  GhostStateSnapshot,
   MatchStateSnapshot,
   SimMode,
   SimStateSnapshot,
@@ -55,6 +61,17 @@ export interface FrcSimTestHook {
   preloadNote: () => void;
   getMatchState: () => MatchStateSnapshot;
   setMatchPanelOpen: (open: boolean) => void;
+  // 5 High-Impact Feature & Onboarding hooks
+  setMiniMapVisible: (visible: boolean) => void;
+  setTouchControlsVisible: (visible: boolean) => void;
+  setTouchInput: (lx: number, ly: number, rx?: number, ry?: number) => void;
+  setGamepadCalibration: (cal: Partial<GamepadCalibration>) => GamepadCalibration;
+  openGamepadModal: (open: boolean) => void;
+  openAutonBuilder: (open: boolean) => void;
+  runCustomAuton: (waypoints: CustomAutonWaypoint[], preload?: boolean) => void;
+  exportCustomAutonJava: (waypoints: CustomAutonWaypoint[], preload?: boolean) => string;
+  getGhostState: () => GhostStateSnapshot;
+  dismissOnboarding: () => void;
 }
 
 declare global {
@@ -142,6 +159,7 @@ async function bootstrap(): Promise<void> {
       onHudUpdate: (snap) => hud?.render(snap),
       onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
       onToggleMatchPanel: () => hud?.toggleMatchPanel(),
+      onToggleMiniMap: () => hud?.toggleMiniMap(),
       onScoreToast: (msg) => hud?.showScoreToast(msg),
       onEscape: () => hud?.handleEscape(),
       getModalState: () => hud?.getModalState() ?? 'none',
@@ -195,6 +213,25 @@ async function bootstrap(): Promise<void> {
       preloadNote: () => engine.preloadNote(),
       getMatchState: () => engine.getMatchState(),
       setMatchPanelOpen: (open) => hud?.setMatchPanelOpen(open),
+      // 5 High-Impact Feature & Onboarding hooks
+      setMiniMapVisible: (visible) => hud?.setMiniMapVisible(visible),
+      setTouchControlsVisible: (visible) => hud?.setTouchControlsVisible(visible),
+      setTouchInput: (lx, ly, rx = 0, ry = 0) => {
+        engine.input.setTouchInput(lx, ly, rx, ry);
+        hud?.setTouchInputPreview(lx, ly, rx, ry);
+      },
+      setGamepadCalibration: (cal) =>
+        hud ? hud.setGamepadCalibration(cal) : engine.input.setGamepadCalibration(cal),
+      openGamepadModal: (open) => hud?.openGamepadModal(open),
+      openAutonBuilder: (open) => hud?.openAutonBuilder(open),
+      runCustomAuton: (waypoints, preload = true) => {
+        hud?.syncAutonBuilderWaypoints(waypoints, preload);
+        engine.runCustomAuton(waypoints, preload);
+      },
+      exportCustomAutonJava: (waypoints, preload = true) =>
+        exportCustomAutonToJava(waypoints, preload),
+      getGhostState: () => engine.getGhostState(),
+      dismissOnboarding: () => hud?.dismissOnboarding(),
     };
 
     await engine.start();

@@ -1,5 +1,7 @@
+using System.Collections.Generic;
 using FrcSim.Core;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
 namespace FrcSim
@@ -28,6 +30,19 @@ namespace FrcSim
         public bool buildHudCanvas = true;
 
         private Text m_hudStatusText;
+        private readonly HashSet<Material> m_ownedMaterials = new HashSet<Material>();
+
+        private void OnDestroy()
+        {
+            foreach (Material mat in m_ownedMaterials)
+            {
+                if (mat != null)
+                {
+                    Destroy(mat);
+                }
+            }
+            m_ownedMaterials.Clear();
+        }
 
         private void Awake()
         {
@@ -215,7 +230,10 @@ namespace FrcSim
 
                 // 4 Swerve modules
                 var swerveVis = visual.AddComponent<SwerveVisualizer>();
-                var locations = PoseBridgeMath.GetDefaultModuleLocationsUnity(0.0508);
+                double wheelRadius = AxisConverterCore.DefaultWheelRadiusMeters;
+                float wheelDiameter = (float)(wheelRadius * 2.0);
+                var locations = PoseBridgeMath.GetDefaultModuleLocationsUnity(wheelRadius);
+                swerveVis.wheelRadiusMeters = (float)wheelRadius;
                 swerveVis.steerYokes = new Transform[4];
                 swerveVis.wheelMeshes = new Transform[4];
 
@@ -225,19 +243,27 @@ namespace FrcSim
                     yoke.transform.SetParent(visual.transform, false);
                     yoke.transform.localPosition = new Vector3(locations[i].X, locations[i].Y, locations[i].Z);
 
+                    // WheelHub rotates around its local +X axle while its child cylinder stays aligned along +X
+                    var wheelHub = new GameObject("WheelHub");
+                    wheelHub.transform.SetParent(yoke.transform, false);
+                    wheelHub.transform.localPosition = Vector3.zero;
+                    wheelHub.transform.localRotation = Quaternion.identity;
+
                     var wheel = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
                     wheel.name = "Wheel";
-                    wheel.transform.SetParent(yoke.transform, false);
+                    wheel.transform.SetParent(wheelHub.transform, false);
                     wheel.transform.localPosition = Vector3.zero;
                     // Align cylinder axis with local +X axle
                     wheel.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
-                    wheel.transform.localScale = new Vector3(0.1016f, 0.025f, 0.1016f);
+                    wheel.transform.localScale = new Vector3(wheelDiameter, 0.025f, wheelDiameter);
                     Destroy(wheel.GetComponent<Collider>());
                     SetColor(wheel, new Color(0.12f, 0.12f, 0.14f));
 
                     swerveVis.steerYokes[i] = yoke.transform;
-                    swerveVis.wheelMeshes[i] = wheel.transform;
+                    swerveVis.wheelMeshes[i] = wheelHub.transform;
                 }
+
+                swerveVis.CaptureWheelBaseRotations();
 
                 // Runtime GLB loader ready for Fusion 360 / Onshape CAD override
                 var loader = visual.AddComponent<RuntimeGlbLoader>();
@@ -309,6 +335,7 @@ namespace FrcSim
 
         private void EnsureHudCanvas()
         {
+            EnsureEventSystem();
             if (GameObject.Find("SimHudCanvas") != null) return;
 
             var canvasGo = new GameObject("SimHudCanvas");
@@ -438,7 +465,15 @@ namespace FrcSim
             return go.transform;
         }
 
-        private static void CreateWall(Transform parent, string wallName, Vector3 pos, Vector3 scale, Color color)
+        private static void EnsureEventSystem()
+        {
+            if (FindObjectOfType<EventSystem>() != null) return;
+            var esGo = new GameObject("EventSystem");
+            esGo.AddComponent<EventSystem>();
+            esGo.AddComponent<StandaloneInputModule>();
+        }
+
+        private void CreateWall(Transform parent, string wallName, Vector3 pos, Vector3 scale, Color color)
         {
             var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
             wall.name = wallName;
@@ -448,12 +483,14 @@ namespace FrcSim
             SetColor(wall, color);
         }
 
-        private static void SetColor(GameObject go, Color color)
+        private void SetColor(GameObject go, Color color)
         {
             var renderer = go.GetComponent<Renderer>();
             if (renderer != null && renderer.material != null)
             {
-                renderer.material.color = color;
+                Material mat = renderer.material;
+                m_ownedMaterials.Add(mat);
+                mat.color = color;
             }
         }
     }

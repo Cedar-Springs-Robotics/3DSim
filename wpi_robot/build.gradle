@@ -114,6 +114,8 @@ tasks.register('runSim', JavaExec) {
     if (System.getenv('NT_SERVER_HOST') != null) {
         environment 'NT_SERVER_HOST', System.getenv('NT_SERVER_HOST')
     }
+    def defaultPersistFile = layout.buildDirectory.file('networktables.json').get().asFile.absolutePath
+    environment 'NT_PERSIST_FILE', System.getenv('NT_PERSIST_FILE') ?: defaultPersistFile
 }
 
 tasks.withType(JavaCompile) {

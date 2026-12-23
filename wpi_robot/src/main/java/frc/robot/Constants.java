@@ -45,21 +45,14 @@ public final class Constants {
         public static final SwerveDriveKinematics kDriveKinematics =
             new SwerveDriveKinematics(kFrontLeft, kFrontRight, kBackLeft, kBackRight);
 
-        /** Track width (distance between left and right wheel tracks) in meters for Arcade/Tank kinematics. */
-        public static final double kTrackWidthMeters = 0.70;
+        /** Track width (distance between left and right wheel tracks) derived from module geometry. */
+        public static final double kTrackWidthMeters = Math.abs(kFrontLeft.getY() - kFrontRight.getY());
 
-        /**
-         * REV MAXSwerve wheel radius in meters.
-         * Default: 0.0381 m (3-inch REV MAXSwerve wheel, 0.0762 m diameter).
-         * MEASURE FROM FUSION 360 / ONSHAPE CAD — change to 0.0508 m if using 4-inch wheels.
-         */
-        public static final double kWheelRadiusMeters = 0.0381;
+        /** Maximum physical wheel speed reconciled with SpeedProfile.TURBO (m/s). */
+        public static final double kMaxSpeedMetersPerSecond = 5.5;
 
-        /** Maximum physical wheel speed for REV MAXSwerve (High-Speed NEO ~4.8 m/s). */
-        public static final double kMaxSpeedMetersPerSecond = 4.8;
-
-        /** Maximum chassis angular velocity (rad/s). */
-        public static final double kMaxAngularSpeedRadPerSec = 2.0 * Math.PI;
+        /** Maximum chassis angular velocity reconciled with SpeedProfile.TURBO (rad/s). */
+        public static final double kMaxAngularSpeedRadPerSec = 6.8;
 
         /** Realistic wheel linear acceleration limit (m/s^2) for traction/motor dynamics. */
         public static final double kMaxDriveAccelMetersPerSecSq = 12.0;
@@ -74,8 +67,6 @@ public final class Constants {
     public static final class Driver {
         public static final int kControllerPort = 0;
         public static final double kJoystickDeadband = 0.08;
-        public static final double kTeleopMaxLinearSpeedMetersPerSec = 3.5;
-        public static final double kTeleopMaxAngularSpeedRadPerSec = 3.0;
     }
 
     public static final class Simulation {

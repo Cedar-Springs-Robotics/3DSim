@@ -499,6 +499,118 @@ namespace FrcSim.Tests
             Assert.Throws<ArgumentException>(() => engine.StartScenario("invalid-drill-id"));
         }
 
+        [Fact]
+        public void WebSimParity_ExactCoordinatesRadiiDefenderPeriodAndBlindPovOrder_MatchMillimeterForMillimeter()
+        {
+            // 1. figure8: 8 gates radius 0.78, 2 cones radius 0.2
+            TrainingScenarioDef fig8 = TrainingScenarioCatalog.GetById("figure8");
+            Assert.Equal(8, fig8.Checkpoints.Count);
+            Assert.Equal((4.2, 5.45, 0.78), (fig8.Checkpoints[0].Wx, fig8.Checkpoints[0].Wy, fig8.Checkpoints[0].RadiusMeters));
+            Assert.Equal((6.8, 5.45, 0.78), (fig8.Checkpoints[1].Wx, fig8.Checkpoints[1].Wy, fig8.Checkpoints[1].RadiusMeters));
+            Assert.Equal((8.23, 4.115, 0.78), (fig8.Checkpoints[2].Wx, fig8.Checkpoints[2].Wy, fig8.Checkpoints[2].RadiusMeters));
+            Assert.Equal((9.7, 2.75, 0.78), (fig8.Checkpoints[3].Wx, fig8.Checkpoints[3].Wy, fig8.Checkpoints[3].RadiusMeters));
+            Assert.Equal((12.6, 4.115, 0.78), (fig8.Checkpoints[4].Wx, fig8.Checkpoints[4].Wy, fig8.Checkpoints[4].RadiusMeters));
+            Assert.Equal((9.7, 5.45, 0.78), (fig8.Checkpoints[5].Wx, fig8.Checkpoints[5].Wy, fig8.Checkpoints[5].RadiusMeters));
+            Assert.Equal((8.23, 4.115, 0.78), (fig8.Checkpoints[6].Wx, fig8.Checkpoints[6].Wy, fig8.Checkpoints[6].RadiusMeters));
+            Assert.Equal((4.2, 2.75, 0.78), (fig8.Checkpoints[7].Wx, fig8.Checkpoints[7].Wy, fig8.Checkpoints[7].RadiusMeters));
+            Assert.All(fig8.Cones, c => Assert.Equal(0.2, c.RadiusMeters, 4));
+
+            // 2. field-rel-spin: 6 orbital gates radius 0.78, 1 center cone radius 0.22
+            TrainingScenarioDef orbit = TrainingScenarioCatalog.GetById("field-rel-spin");
+            Assert.All(orbit.Checkpoints, g => Assert.Equal(0.78, g.RadiusMeters, 4));
+            Assert.Equal(0.22, orbit.Cones[0].RadiusMeters, 4);
+
+            // 3. defense-gauntlet: 6 gates radius 0.8, 4 cones radius 0.18, 2 defenders period 5.2s & radius 0.43
+            TrainingScenarioDef defG = TrainingScenarioCatalog.GetById("defense-gauntlet");
+            Assert.Equal((4.5, 4.115, 0.8), (defG.Checkpoints[0].Wx, defG.Checkpoints[0].Wy, defG.Checkpoints[0].RadiusMeters));
+            Assert.Equal((8.5, 4.115, 0.8), (defG.Checkpoints[1].Wx, defG.Checkpoints[1].Wy, defG.Checkpoints[1].RadiusMeters));
+            Assert.Equal((13.2, 5.6, 0.8), (defG.Checkpoints[2].Wx, defG.Checkpoints[2].Wy, defG.Checkpoints[2].RadiusMeters));
+            Assert.Equal((13.2, 2.6, 0.8), (defG.Checkpoints[3].Wx, defG.Checkpoints[3].Wy, defG.Checkpoints[3].RadiusMeters));
+            Assert.Equal((8.5, 4.115, 0.8), (defG.Checkpoints[4].Wx, defG.Checkpoints[4].Wy, defG.Checkpoints[4].RadiusMeters));
+            Assert.Equal((2.2, 4.115, 0.8), (defG.Checkpoints[5].Wx, defG.Checkpoints[5].Wy, defG.Checkpoints[5].RadiusMeters));
+
+            Assert.Equal((3.9, 5.3, 0.18), (defG.Cones[0].Wx, defG.Cones[0].Wy, defG.Cones[0].RadiusMeters));
+            Assert.Equal((3.9, 2.9, 0.18), (defG.Cones[1].Wx, defG.Cones[1].Wy, defG.Cones[1].RadiusMeters));
+            Assert.Equal((8.5, 5.5, 0.18), (defG.Cones[2].Wx, defG.Cones[2].Wy, defG.Cones[2].RadiusMeters));
+            Assert.Equal((8.5, 2.7, 0.18), (defG.Cones[3].Wx, defG.Cones[3].Wy, defG.Cones[3].RadiusMeters));
+
+            Assert.All(defG.Defenders, d =>
+            {
+                Assert.Equal(5.2, d.PeriodSec, 6);
+                Assert.Equal(0.43, d.CollisionRadiusMeters, 4);
+            });
+
+            // 4. blind-pov: 4 gates radius 0.8 in exact South (8.23, 1.8) -> North (8.23, 6.4) order & 4 cones radius 0.18
+            TrainingScenarioDef blind = TrainingScenarioCatalog.GetById("blind-pov");
+            Assert.Equal((5.2, 3.6, 0.8), (blind.Checkpoints[0].Wx, blind.Checkpoints[0].Wy, blind.Checkpoints[0].RadiusMeters));
+            Assert.Equal((8.23, 1.8, 0.8), (blind.Checkpoints[1].Wx, blind.Checkpoints[1].Wy, blind.Checkpoints[1].RadiusMeters));
+            Assert.Equal((8.23, 6.4, 0.8), (blind.Checkpoints[2].Wx, blind.Checkpoints[2].Wy, blind.Checkpoints[2].RadiusMeters));
+            Assert.Equal((11.8, 4.115, 0.8), (blind.Checkpoints[3].Wx, blind.Checkpoints[3].Wy, blind.Checkpoints[3].RadiusMeters));
+
+            Assert.Equal((7.2, 2.4, 0.18), (blind.Cones[0].Wx, blind.Cones[0].Wy, blind.Cones[0].RadiusMeters));
+            Assert.Equal((7.2, 5.8, 0.18), (blind.Cones[1].Wx, blind.Cones[1].Wy, blind.Cones[1].RadiusMeters));
+            Assert.Equal((9.4, 3.3, 0.18), (blind.Cones[2].Wx, blind.Cones[2].Wy, blind.Cones[2].RadiusMeters));
+            Assert.Equal((9.4, 5.0, 0.18), (blind.Cones[3].Wx, blind.Cones[3].Wy, blind.Cones[3].RadiusMeters));
+        }
+
+        [Fact]
+        public void PerObstacleCooldowns_ApplyIndependentlyAcrossDifferentObstacles()
+        {
+            var engine = new TrainingScenarioEngine();
+            engine.StartScenario("defense-gauntlet");
+
+            // Hit Cone 0 at (3.9, 5.3)
+            TrainingSnapshot s1 = engine.Step(new RobotTelemetrySample(3.9, 5.3, 0.0, 1.0), 0.1);
+            Assert.True(s1.PenaltyTriggeredThisStep);
+            Assert.Equal(1, s1.PenaltyCount);
+
+            // Immediately (0.1s later, well inside Cone 0's 1.5s cooldown) hit Cone 1 at (3.9, 2.9) -> MUST trigger independently!
+            TrainingSnapshot s2 = engine.Step(new RobotTelemetrySample(3.9, 2.9, 0.0, 1.0), 0.1);
+            Assert.True(s2.PenaltyTriggeredThisStep);
+            Assert.Equal(2, s2.PenaltyCount);
+            Assert.Equal(6.0, s2.PenaltySec, 3);
+
+            // Re-hitting Cone 0 immediately is still on Cone 0's cooldown -> no 3rd penalty
+            TrainingSnapshot s3 = engine.Step(new RobotTelemetrySample(3.9, 5.3, 0.0, 1.0), 0.1);
+            Assert.False(s3.PenaltyTriggeredThisStep);
+            Assert.Equal(2, s3.PenaltyCount);
+        }
+
+        [Fact]
+        public void Step_ResistsNaNAndInfinityTelemetryWithoutPoisoningState()
+        {
+            var engine = new TrainingScenarioEngine();
+            TrainingScenarioDef orbit = engine.StartScenario("field-rel-spin");
+
+            // Feed non-finite dt and non-finite robot pose/heading/speed
+            TrainingSnapshot bad1 = engine.Step(new RobotTelemetrySample(double.NaN, 4.115, 0.0, 1.0), double.NaN);
+            TrainingSnapshot bad2 = engine.Step(new RobotTelemetrySample(5.43, double.PositiveInfinity, double.NaN, double.NegativeInfinity), double.PositiveInfinity);
+
+            Assert.Equal(0.0, bad2.ElapsedSec, 6);
+            Assert.Equal(0.0, bad2.CumulativeSpinDeg, 6);
+            Assert.Equal(0, bad2.PenaltyCount);
+            Assert.Equal(TrainingScenarioStatus.Running, bad2.Status);
+
+            // Subsequent valid steps still evaluate normally without NaN poisoning
+            TrainingSnapshot good = engine.Step(new RobotTelemetrySample(orbit.Checkpoints[0].Wx, orbit.Checkpoints[0].Wy, 45.0, 1.0), 0.5);
+            Assert.Equal(0.5, good.ElapsedSec, 6);
+            Assert.Equal(1, good.CheckpointsPassed);
+            Assert.False(double.IsNaN(good.CumulativeSpinDeg));
+
+            // Cycle rush ignores NaN piece positions
+            engine.StartScenario("cycle-rush");
+            TrainingSnapshot crBad = engine.Step(
+                new RobotTelemetrySample(2.0, 4.115, 0.0, 0.0),
+                0.5,
+                new[] { new WpiPoint2D(double.NaN, 4.115), new WpiPoint2D(1.0, double.PositiveInfinity), new WpiPoint2D(1.5, 4.115) });
+            Assert.Equal(1, crBad.ScoredPieces);
+            Assert.True(crBad.ScoredPieceFlags[2]);
+
+            // Medal grading resists NaN
+            Assert.Equal(TrainingMedal.None, orbit.Medals.Grade(double.NaN));
+            Assert.Equal(TrainingMedal.None, orbit.Medals.Grade(double.PositiveInfinity));
+        }
+
         private static void AssertInsideField(WpiPoint2D pt)
         {
             Assert.InRange(pt.Wx, 0.0, AxisConverterCore.FieldLengthMeters);

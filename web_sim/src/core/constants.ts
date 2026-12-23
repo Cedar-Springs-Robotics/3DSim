@@ -1,5 +1,4 @@
 import type {
-  AutonId,
   CadRotationPreset,
   CadScalePreset,
   CameraId,
@@ -37,9 +36,7 @@ export const WPI_MODULE_POSITIONS: ReadonlyArray<{ name: string; mx: number; my:
 /** Default NT4 v4.1 WebSocket endpoint (zero hardcoded LAN IPs) */
 export const DEFAULT_NT4_URL = 'ws://127.0.0.1:5810/nt/frc-web-sim';
 
-/** Driving speed limits */
-export const MAX_LINEAR_SPEED_MPS = 4.2;
-export const MAX_ANGULAR_SPEED_RADPS = 3.2;
+/** Driving speed & geometry limits */
 export const PRECISION_SPEED_SCALE = 0.35;
 export const TRACK_WIDTH_M = 0.70;
 
@@ -70,50 +67,26 @@ export const SPEED_PROFILES: Record<SpeedProfile, SpeedProfileConfig> = {
   turbo: { id: 'turbo', label: 'Turbo 5.5', maxLinearMps: 5.5, maxAngularRadps: 6.8 },
 };
 
-export interface AutonOptionMeta {
-  id: AutonId;
-  label: string;
-  description: string;
-  expectedPts: number;
-}
-
-export const AUTON_ROUTINES: ReadonlyArray<AutonOptionMeta> = [
-  {
-    id: 'mobility',
-    label: 'Leave Zone (Mobility)',
-    description: 'Drives past Blue Auto Line (+2 pts)',
-    expectedPts: 2,
-  },
-  {
-    id: 'one-piece-score',
-    label: '1-Piece Score & Leave',
-    description: 'Scores preload Speaker (+5) & leaves (+2)',
-    expectedPts: 7,
-  },
-  {
-    id: 'two-piece-center',
-    label: '2-Piece Center Auto',
-    description: 'Scores preload (+5), intakes center Note, scores 2nd (+5) & leaves (+2)',
-    expectedPts: 12,
-  },
-  {
-    id: 'amp-side-auto',
-    label: 'Amp-Side 2-Piece Auto',
-    description: 'Scores Amp (+2), intakes North Note, scores Speaker (+5) & leaves (+2)',
-    expectedPts: 9,
-  },
-];
-
 /** Scoring structures & thresholds in WPILib coordinates (meters) */
 export const BLUE_SPEAKER_WPI = { x: 0.3, y: 4.115, z: 1.95 } as const;
 export const RED_SPEAKER_WPI = { x: 16.16, y: 4.115, z: 1.95 } as const;
 export const BLUE_AMP_WPI = { x: 2.4, y: 8.23, z: 0.92 } as const;
 export const RED_AMP_WPI = { x: 14.06, y: 8.23, z: 0.92 } as const;
 
+/** Shared 3D geometry & Rapier3D collider dimensions for Speakers & Amps */
+export const SPEAKER_SUBWOOFER_DEPTH_M = 0.95;
+export const SPEAKER_SUBWOOFER_HEIGHT_M = 0.22;
+export const SPEAKER_SUBWOOFER_WIDTH_M = 2.05;
+export const AMP_CABINET_WIDTH_M = 0.98;
+export const AMP_CABINET_HEIGHT_M = 1.32;
+export const AMP_CABINET_DEPTH_M = 0.22;
+export const AMP_WALL_OFFSET_M = 0.08;
+
 export const SPEAKER_SCORE_RANGE_M = 4.2;
 export const AMP_SCORE_RANGE_M = 2.0;
 export const INTAKE_RANGE_M = 1.2;
 export const AUTO_LEAVE_X_M = 3.3;
+export const RED_AUTO_LEAVE_X_M = Number((FIELD_LENGTH_M - AUTO_LEAVE_X_M).toFixed(2));
 export const AUTON_DURATION_SEC = 15.0;
 export const TELEOP_DURATION_SEC = 120.0;
 

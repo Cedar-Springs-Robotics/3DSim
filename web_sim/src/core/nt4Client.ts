@@ -50,9 +50,14 @@ export interface Nt4ControlMessage {
 }
 
 /**
- * Encodes an integer into MessagePack bytes (supports negative fixint, positive fixint, uint8/16/32/64, int32).
+ * Encodes an integer into MessagePack bytes (supports negative fixint, positive fixint,
+ * uint8/16/32/64, int8/16/32/64). Guards against NaN/Infinity by writing 0.
  */
 function writeMsgPackInt(out: number[], value: number): void {
+  if (!Number.isFinite(value)) {
+    out.push(0);
+    return;
+  }
   const v = Math.trunc(value);
   if (v >= 0) {
     if (v <= 0x7f) {
@@ -85,8 +90,14 @@ function writeMsgPackInt(out: number[], value: number): void {
     out.push(0xd0, v & 0xff);
   } else if (v >= -32768) {
     out.push(0xd1, (v >> 8) & 0xff, v & 0xff);
-  } else {
+  } else if (v >= -2147483648) {
     out.push(0xd2, (v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+  } else {
+    // int64 (0xd3) big-endian two's complement
+    const buf = new ArrayBuffer(8);
+    new DataView(buf).setBigInt64(0, BigInt(v), false);
+    const bytes = new Uint8Array(buf);
+    out.push(0xd3, ...bytes);
   }
 }
 
@@ -222,19 +233,48 @@ export interface Nt4UrlValidationResult {
   error?: string;
 }
 
+export const NT4_BACKOFF_BASE_MS = 1500;
+export const NT4_BACKOFF_MAX_MS = 15000;
+const MAX_TELEMETRY_TIMESTAMPS = 200;
+
 /**
- * Validates a user-entered NT4 WebSocket URL before attempting a connection.
+ * Computes exponential backoff reconnect delay (`1.5s -> 3s -> 6s -> 12s -> max 15s`)
+ * with symmetric ±15% jitter so offline standalone practice never spams reconnects.
+ */
+export function computeReconnectDelayMs(attempt: number, rng: () => number = Math.random): number {
+  const safeAttempt = Math.max(0, Math.min(10, Math.trunc(attempt)));
+  const base = Math.min(NT4_BACKOFF_MAX_MS, NT4_BACKOFF_BASE_MS * Math.pow(2, safeAttempt));
+  const jitterFactor = 0.85 + Math.max(0, Math.min(1, rng())) * 0.3;
+  return Math.min(NT4_BACKOFF_MAX_MS, Math.max(500, Math.round(base * jitterFactor)));
+}
+
+/**
+ * Validates a user-entered NT4 WebSocket URL or relative reverse-proxy path (e.g. `/nt/frc-web-sim`).
  */
 export function validateNt4Url(raw: string): Nt4UrlValidationResult {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return { valid: false, error: 'Enter a WebSocket URL (e.g. ws://127.0.0.1:5810/nt/frc-web-sim)' };
+    return {
+      valid: false,
+      error: 'Enter a WebSocket URL (ws://, wss://, or relative path /nt/frc-web-sim)',
+    };
+  }
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || /\s/.test(trimmed)) {
+      return { valid: false, error: 'Relative NT4 path must start with a single / and contain no spaces' };
+    }
+    try {
+      new URL(trimmed, 'http://localhost');
+      return { valid: true, normalized: trimmed };
+    } catch {
+      return { valid: false, error: 'Invalid relative NT4 path' };
+    }
   }
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { valid: false, error: 'Invalid URL format — use ws:// or wss://' };
+    return { valid: false, error: 'Invalid URL format — use ws://, wss://, or /nt/...' };
   }
   if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
     return { valid: false, error: 'Protocol must be ws:// or wss://' };
@@ -243,6 +283,27 @@ export function validateNt4Url(raw: string): Nt4UrlValidationResult {
     return { valid: false, error: 'Missing WebSocket hostname' };
   }
   return { valid: true, normalized: trimmed };
+}
+
+/**
+ * Resolves a validated NT4 URL (including relative `/nt/...` reverse-proxy paths)
+ * against the browser's current `window.location` (`ws:`/`wss:` + `host`).
+ */
+export function resolveWebSocketUrl(
+  raw: string,
+  loc?: { protocol: string; host: string },
+): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    const activeLoc =
+      loc ?? (typeof window !== 'undefined' && window.location ? window.location : undefined);
+    if (activeLoc && activeLoc.host) {
+      const wsProto = activeLoc.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${wsProto}//${activeLoc.host}${trimmed}`;
+    }
+    return `ws://127.0.0.1:5810${trimmed}`;
+  }
+  return trimmed;
 }
 
 export function resolveInitialNt4Url(): string {
@@ -284,6 +345,7 @@ export class Nt4Client {
   private disposed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectAttempt = 0;
 
   private topicIdToName = new Map<number, string>();
   private topicValues = new Map<string, unknown>();
@@ -303,11 +365,13 @@ export class Nt4Client {
   private receivedLivePose = false;
   private lastPoseRxMs = 0;
 
-  private onStatusChange?: (connected: boolean) => void;
+  private statusListeners = new Set<(connected: boolean) => void>();
 
   constructor(url?: string, onStatusChange?: (connected: boolean) => void) {
     this.url = url || resolveInitialNt4Url();
-    this.onStatusChange = onStatusChange;
+    if (onStatusChange) {
+      this.statusListeners.add(onStatusChange);
+    }
 
     // Register standard published topics up front
     this.registerPublisher('/sim/input/vx', 'double');
@@ -349,11 +413,28 @@ export class Nt4Client {
     return this.url;
   }
 
+  public onStatusChange(listener: (connected: boolean) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => {
+      this.statusListeners.delete(listener);
+    };
+  }
+
   public setUrl(newUrl: string): void {
-    const trimmed = newUrl.trim();
-    if (!trimmed || trimmed === this.url) return;
-    this.url = trimmed;
+    const validation = validateNt4Url(newUrl);
+    if (!validation.valid || !validation.normalized) return;
+    const normalized = validation.normalized;
+    this.reconnectAttempt = 0;
+    if (normalized === this.url) {
+      this.reconnectNow();
+      return;
+    }
+    this.url = normalized;
     this.reconnectNow();
+  }
+
+  public getReconnectAttempt(): number {
+    return this.reconnectAttempt;
   }
 
   public isConnected(): boolean {
@@ -381,23 +462,40 @@ export class Nt4Client {
 
   public start(): void {
     this.disposed = false;
+    this.reconnectAttempt = 0;
     this.connect();
+  }
+
+  private closeSocket(socket: WebSocket | null): void {
+    if (!socket) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+
+  private safeSend(socket: WebSocket | null, data: string | Uint8Array): boolean {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(data);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   public reconnectNow(): void {
     this.clearTimers();
+    this.reconnectAttempt = 0;
     if (this.ws) {
       const old = this.ws;
       this.ws = null;
-      old.onopen = null;
-      old.onmessage = null;
-      old.onerror = null;
-      old.onclose = null;
-      try {
-        old.close();
-      } catch {
-        // ignore close errors
-      }
+      this.closeSocket(old);
     }
     this.setConnected(false);
     if (!this.disposed) {
@@ -409,13 +507,11 @@ export class Nt4Client {
     this.disposed = true;
     this.clearTimers();
     if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // ignore
-      }
+      const old = this.ws;
       this.ws = null;
+      this.closeSocket(old);
     }
+    this.statusListeners.clear();
     this.setConnected(false);
   }
 
@@ -437,16 +533,35 @@ export class Nt4Client {
         this.receivedLivePose = false;
         this.telemetryTimestampsMs = [];
       }
-      this.onStatusChange?.(state);
+      for (const listener of this.statusListeners) {
+        try {
+          listener(state);
+        } catch {
+          // isolate listener errors
+        }
+      }
     }
   }
 
   private connect(): void {
     if (this.disposed || typeof WebSocket === 'undefined') return;
 
+    const validation = validateNt4Url(this.url);
+    if (!validation.valid || !validation.normalized) {
+      return;
+    }
+
+    // Close any pre-existing socket cleanly before opening a new one
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      this.closeSocket(old);
+    }
+
+    const resolvedUrl = resolveWebSocketUrl(validation.normalized);
     let socket: WebSocket;
     try {
-      socket = new WebSocket(this.url, [...NT4_SUBPROTOCOLS]);
+      socket = new WebSocket(resolvedUrl, [...NT4_SUBPROTOCOLS]);
     } catch {
       this.scheduleReconnect();
       return;
@@ -456,13 +571,18 @@ export class Nt4Client {
 
     socket.onopen = () => {
       if (this.ws !== socket) return;
+      this.reconnectAttempt = 0;
       this.topicIdToName.clear();
+      this.topicValues.clear();
       this.hasTimeSync = false;
       this.lastSentTimestampUs = 0;
       this.setConnected(true);
 
       // 1. Subscribe to all `/sim/` topics at 50 Hz
-      socket.send(buildSubscribeMessage(['/sim/'], 1, { prefix: true, all: false, periodic: 0.02 }));
+      this.safeSend(
+        socket,
+        buildSubscribeMessage(['/sim/'], 1, { prefix: true, all: false, periodic: 0.02 }),
+      );
 
       // 2. Announce all client publishers in one JSON batch
       const publishBatch = Array.from(this.publishers.values()).map((pub) => ({
@@ -474,7 +594,7 @@ export class Nt4Client {
           properties: {},
         },
       }));
-      socket.send(JSON.stringify(publishBatch));
+      this.safeSend(socket, JSON.stringify(publishBatch));
 
       // 3. Kick off NT4 RTT timestamp sync
       this.sendTimestampSync();
@@ -505,20 +625,28 @@ export class Nt4Client {
 
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer !== null) return;
+    const delayMs = computeReconnectDelayMs(this.reconnectAttempt);
+    this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 10);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, 1500);
+    }, delayMs);
   }
 
   private nowClientUs(): number {
     return Math.round(performance.now() * 1000);
   }
 
-  private getServerTimestampUs(): number {
-    const raw = this.hasTimeSync
-      ? Math.round(this.nowClientUs() + this.serverTimeOffsetUs)
-      : Math.round(Date.now() * 1000);
+  /**
+   * Returns NT4 server-synchronized timestamp in microseconds.
+   * Before RTT time-sync completes, returns `0` (NT4 server-now) WITHOUT latching
+   * wall-clock `Date.now()*1000` into `lastSentTimestampUs`!
+   */
+  public getServerTimestampUs(): number {
+    if (!this.hasTimeSync) {
+      return 0;
+    }
+    const raw = Math.max(1, Math.round(this.nowClientUs() + this.serverTimeOffsetUs));
     const monotonic = raw <= this.lastSentTimestampUs ? this.lastSentTimestampUs + 1 : raw;
     this.lastSentTimestampUs = monotonic;
     return monotonic;
@@ -532,7 +660,7 @@ export class Nt4Client {
       typeCode: NT4_TYPE_CODE.int,
       value: this.nowClientUs(),
     });
-    this.ws.send(frame);
+    this.safeSend(this.ws, frame);
   }
 
   public handleTextFrame(text: string): void {
@@ -555,6 +683,10 @@ export class Nt4Client {
       } else if (msg.method === 'unannounce' && msg.params) {
         const id = Number(msg.params.id);
         if (Number.isFinite(id)) {
+          const prevName = this.topicIdToName.get(id);
+          if (prevName) {
+            this.topicValues.delete(prevName);
+          }
           this.topicIdToName.delete(id);
         }
       }
@@ -576,10 +708,12 @@ export class Nt4Client {
       if (frame.topicId === -1) {
         // RTT timestamp sync reply: [ -1, serverTimeUs, 2, clientTimeUs ]
         const sentClientUs = Number(frame.value);
-        const nowUs = this.nowClientUs();
-        const rttUs = Math.max(0, nowUs - sentClientUs);
-        this.serverTimeOffsetUs = frame.timestampUs - nowUs + rttUs / 2;
-        this.hasTimeSync = true;
+        if (Number.isFinite(sentClientUs) && Number.isFinite(frame.timestampUs)) {
+          const nowUs = this.nowClientUs();
+          const rttUs = Math.max(0, nowUs - sentClientUs);
+          this.serverTimeOffsetUs = frame.timestampUs - nowUs + rttUs / 2;
+          this.hasTimeSync = true;
+        }
         continue;
       }
 
@@ -609,6 +743,9 @@ export class Nt4Client {
 
     if (sawRobotTick) {
       this.telemetryTimestampsMs.push(nowMs);
+      if (this.telemetryTimestampsMs.length > MAX_TELEMETRY_TIMESTAMPS) {
+        this.telemetryTimestampsMs.splice(0, this.telemetryTimestampsMs.length - MAX_TELEMETRY_TIMESTAMPS);
+      }
     }
   }
 
@@ -726,7 +863,7 @@ export class Nt4Client {
       typeCode: pub.typeCode,
       value,
     });
-    this.ws.send(frame);
+    this.safeSend(this.ws, frame);
   }
 
   public publishDriveCommand(cmd: DriveCommand): void {

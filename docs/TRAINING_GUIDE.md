@@ -15,7 +15,7 @@ Every drill runs on the exact same **50 Hz WPILib MAXSwerve kinematics** (or loc
 | `T` (or **Training Drills** HUD button) | Open / close the **Training Drills** drawer (`web_sim`) or cycle / open drills (`unity_sim`) |
 | `Enter` | **Restart** the active drill immediately from its starting pose (zero friction for rapid reps) |
 | `Esc` | **Exit** the active drill and return to **Free Practice** |
-| Hold `Shift` | **Precision Mode** (`35%` speed scale: `1.47 m/s` max linear, `1.12 rad/s` max rotation) — essential for docking! |
+| Hold `Shift` | **Precision Mode** (`35%` speed scale: `1.68 m/s` max linear, `1.925 rad/s` max rotation on Standard `4.8`/`5.5` profile) — essential for docking! |
 
 ### Driving & Camera Controls
 

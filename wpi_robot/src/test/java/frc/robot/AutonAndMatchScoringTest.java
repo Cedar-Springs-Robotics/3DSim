@@ -282,4 +282,129 @@ class AutonAndMatchScoringTest {
         assertFalse(match.hasLeaveBonus());
         assertEquals(seqBeforeReset, match.getLastEventSeq(), "lastEventSeq must remain monotonic across reset");
     }
+
+    @Test
+    void redAllianceLeaveBonusTriggersOnlyWhenCrossingRedLeaveLine() {
+        MatchScoringEngine match = new MatchScoringEngine();
+        match.startAuton();
+
+        // Robot starts on Red half (x = 14.5 >= 8.23) — MUST NOT get instant Blue-side leave bonus
+        Pose2d redStart = new Pose2d(14.5, 4.115, Rotation2d.fromDegrees(180.0));
+        match.update(DT, redStart);
+        assertFalse(match.hasLeaveBonus(), "Red robot at x=14.5 must NOT earn Blue Leave Bonus");
+        assertEquals(0, match.getTotalScore());
+
+        // Still inside Red starting zone (x = 13.5 > 13.16)
+        match.update(DT, new Pose2d(13.5, 4.115, Rotation2d.fromDegrees(180.0)));
+        assertFalse(match.hasLeaveBonus(), "Red robot at x=13.5 has not crossed 13.16 yet");
+
+        // Cross Red leave line (x <= 13.16) -> +2 LEAVE BONUS!
+        match.update(DT, new Pose2d(13.10, 4.115, Rotation2d.fromDegrees(180.0)));
+        assertTrue(match.hasLeaveBonus(), "Red robot crossing x <= 13.16 must earn Leave Bonus");
+        assertEquals(2, match.getAutoScore());
+        assertEquals(2, match.getTotalScore());
+        assertEquals("+2 LEAVE BONUS!", match.getLastEvent());
+    }
+
+    @Test
+    void finishedPhaseRejectsIntakeAndPreload() {
+        MatchScoringEngine match = new MatchScoringEngine();
+        match.startAuton();
+        for (int i = 0; i < 755; i++) {
+            match.update(DT, Constants.Field.kDefaultStartPose);
+        }
+        assertEquals(MatchScoringEngine.MatchPhase.FINISHED, match.getPhase());
+
+        assertFalse(match.triggerIntake(), "triggerIntake must return false in FINISHED phase");
+        assertFalse(match.triggerPreload(), "triggerPreload must return false in FINISHED phase");
+        assertFalse(match.handleScoringCommand("intake", Constants.Field.kDefaultStartPose));
+        assertFalse(match.handleScoringCommand("preload", Constants.Field.kDefaultStartPose));
+        assertFalse(match.hasGamePiece(), "hasGamePiece must remain false when intake/preload rejected in FINISHED");
+    }
+
+    @Test
+    void autonMidRunSelectionDoesNotCorruptActiveRoutineLabel() {
+        SwerveSim swerve = new SwerveSim(Constants.Swerve.kDriveKinematics);
+        MatchScoringEngine match = new MatchScoringEngine();
+        AutonEngine auton = new AutonEngine();
+
+        assertTrue(auton.selectRoutine(AutonEngine.kRoutineOnePieceScore));
+        match.startAuton();
+        auton.startSelected(swerve, match);
+        assertEquals(AutonEngine.kRoutineOnePieceScore, auton.getActiveRoutineId());
+
+        // Change /sim/auton/selected mid-run to "mobility"
+        assertTrue(auton.selectRoutine(AutonEngine.kRoutineMobility));
+        assertEquals(AutonEngine.kRoutineMobility, auton.getSelectedRoutineId());
+        assertEquals(
+            AutonEngine.kRoutineOnePieceScore,
+            auton.getActiveRoutineId(),
+            "Active routine ID must stay isolated from mid-run selection change"
+        );
+
+        // Finish running one-piece-score: must still score 7 pts (not mobility's 2 pts)
+        for (int tick = 0; tick < 750; tick++) {
+            ChassisSpeeds cmd = auton.step(swerve.getPose(), match, DT);
+            swerve.drive(cmd.vxMetersPerSecond, cmd.vyMetersPerSecond, cmd.omegaRadiansPerSecond, true, DT);
+            boolean ended = match.update(DT, swerve.getPose());
+            if (ended) {
+                auton.finish();
+                break;
+            }
+        }
+        assertEquals(7, match.getTotalScore());
+        assertEquals("Complete", auton.getCurrentStepLabel(), "Standalone auton completion must preserve Complete");
+        assertEquals(AutonEngine.kRoutineOnePieceScore, auton.getActiveRoutineId());
+
+        // After stop(), active falls back to newly selected routine ("mobility")
+        auton.stop();
+        assertEquals(AutonEngine.kRoutineMobility, auton.getActiveRoutineId());
+        assertEquals("Standby", auton.getCurrentStepLabel());
+    }
+
+    @Test
+    void autonWaypointTimeoutAbortsCleanlyWithoutPhantomAction() {
+        SwerveSim swerve = new SwerveSim(Constants.Swerve.kDriveKinematics);
+        MatchScoringEngine match = new MatchScoringEngine();
+        AutonEngine auton = new AutonEngine();
+
+        // one-piece-score starts with DRIVE_TO("Align to Blue Speaker") -> SHOOT_SPEAKER
+        auton.selectRoutine(AutonEngine.kRoutineOnePieceScore);
+        match.startAuton();
+        auton.startSelected(swerve, match);
+
+        // Hold robot frozen far away from target for > 8.0 s so step 0 times out
+        Pose2d stuckOffTarget = new Pose2d(8.0, 4.115, Rotation2d.fromDegrees(0.0));
+        for (int tick = 0; tick < 420; tick++) {
+            auton.step(stuckOffTarget, match, DT);
+        }
+
+        assertTrue(auton.isAborted(), "Timed-out DRIVE_TO must abort routine cleanly");
+        assertTrue(auton.isCompleted(), "Aborted routine must stop running");
+        assertFalse(auton.isRunning());
+        assertTrue(auton.getCurrentStepLabel().startsWith("Aborted:"), "Got label: " + auton.getCurrentStepLabel());
+        assertEquals(0, match.getSpeakerCount(), "Must NOT execute phantom SHOOT_SPEAKER after timeout");
+        assertTrue(match.hasGamePiece(), "Preloaded Note must not be consumed on aborted routine");
+    }
+
+    @Test
+    void autonHandlesPlusMinus180DegHeadingWraparoundCleanly() {
+        SwerveSim swerve = new SwerveSim(Constants.Swerve.kDriveKinematics);
+        MatchScoringEngine match = new MatchScoringEngine();
+        AutonEngine auton = new AutonEngine();
+
+        // one-piece-score targets 180.0 deg at (1.35, 4.115). Start at -170 deg (10 deg across +/-180 seam).
+        auton.selectRoutine(AutonEngine.kRoutineOnePieceScore);
+        match.startAuton();
+        auton.startSelected(swerve, match);
+        swerve.resetPose(new Pose2d(1.35, 4.115, Rotation2d.fromDegrees(-170.0)));
+
+        ChassisSpeeds cmd = auton.step(swerve.getPose(), match, DT);
+        // Shortest path from -170 deg to +180 deg is -10 deg (CW, negative omega), NOT +350 deg!
+        assertTrue(cmd.omegaRadiansPerSecond < 0.0, "Shortest wraparound from -170 to 180 must turn CW (negative)");
+        assertTrue(
+            Math.abs(cmd.omegaRadiansPerSecond) < 1.5,
+            "Small 10 deg error across +/-180 seam must produce small omega, got " + cmd.omegaRadiansPerSecond
+        );
+    }
 }

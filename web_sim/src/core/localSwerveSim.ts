@@ -2,6 +2,9 @@ import {
   DEFAULT_ROBOT_HEADING_DEG,
   DEFAULT_ROBOT_X,
   DEFAULT_ROBOT_Y,
+  FIELD_LENGTH_M,
+  FIELD_WIDTH_M,
+  ROBOT_BUMPER_HALF_M,
   SPEED_PROFILES,
   TRACK_WIDTH_M,
   WPI_MODULE_POSITIONS,
@@ -48,14 +51,48 @@ export class LocalSwerveSim {
     y = DEFAULT_ROBOT_Y,
     headingDeg = DEFAULT_ROBOT_HEADING_DEG,
   ): void {
-    this.x = x;
-    this.y = y;
+    this.x = clamp(x, ROBOT_BUMPER_HALF_M, FIELD_LENGTH_M - ROBOT_BUMPER_HALF_M);
+    this.y = clamp(y, ROBOT_BUMPER_HALF_M, FIELD_WIDTH_M - ROBOT_BUMPER_HALF_M);
     this.headingRad = (headingDeg * Math.PI) / 180;
     this.vx = 0;
     this.vy = 0;
     this.omegaRad = 0;
     this.moduleAnglesRad = [0, 0, 0, 0];
     this.moduleSpeedsMps = [0, 0, 0, 0];
+  }
+
+  /**
+   * Syncs robot pose from physics-blocked coordinates (e.g. when toggling Physics -> Visual)
+   * without resetting drive mode or module azimuths.
+   */
+  public syncPose(x: number, y: number, headingDeg: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(headingDeg)) return;
+    this.x = clamp(x, ROBOT_BUMPER_HALF_M, FIELD_LENGTH_M - ROBOT_BUMPER_HALF_M);
+    this.y = clamp(y, ROBOT_BUMPER_HALF_M, FIELD_WIDTH_M - ROBOT_BUMPER_HALF_M);
+    this.headingRad = (headingDeg * Math.PI) / 180;
+  }
+
+  private clampPoseToField(): void {
+    const minX = ROBOT_BUMPER_HALF_M;
+    const maxX = FIELD_LENGTH_M - ROBOT_BUMPER_HALF_M;
+    const minY = ROBOT_BUMPER_HALF_M;
+    const maxY = FIELD_WIDTH_M - ROBOT_BUMPER_HALF_M;
+
+    if (this.x < minX) {
+      this.x = minX;
+      if (this.vx < 0) this.vx = 0;
+    } else if (this.x > maxX) {
+      this.x = maxX;
+      if (this.vx > 0) this.vx = 0;
+    }
+
+    if (this.y < minY) {
+      this.y = minY;
+      if (this.vy < 0) this.vy = 0;
+    } else if (this.y > maxY) {
+      this.y = maxY;
+      if (this.vy > 0) this.vy = 0;
+    }
   }
 
   public setMode(mode: SimMode): void {
@@ -187,6 +224,7 @@ export class LocalSwerveSim {
     this.vx = fieldVx;
     this.vy = fieldVy;
     this.omegaRad = achievedOmega;
+    this.clampPoseToField();
 
     return this.getTelemetry();
   }
@@ -289,6 +327,7 @@ export class LocalSwerveSim {
     this.vx = fieldVx;
     this.vy = fieldVy;
     this.omegaRad = achievedOmega;
+    this.clampPoseToField();
 
     return this.getTelemetry();
   }

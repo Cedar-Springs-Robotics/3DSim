@@ -7,12 +7,13 @@ Dimensions: ~0.76 m (X length) x 0.76 m (Z width) x 0.65 m (Y height)
 Origin: Centered in X and Z, bottom resting at Y = 0.0, front facing +X (glTF Y-up).
 """
 
+import argparse
 import json
 import math
 import struct
 import sys
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 
 Vec3 = Tuple[float, float, float]
@@ -395,29 +396,69 @@ def build_sample_robot() -> bytes:
 
 def verify_glb(path: Path) -> None:
     data = path.read_bytes()
-    assert len(data) >= 28, "File too small to be a valid GLB"
-    magic, version, total_len = struct.unpack_from("<4sII", data, 0)
-    assert magic == b"glTF", f"Bad GLB magic: {magic!r}"
-    assert version == 2, f"Expected glTF version 2, got {version}"
-    assert total_len == len(data), f"Length mismatch: header={total_len}, actual={len(data)}"
+    file_len = len(data)
+    if file_len < 28:
+        raise ValueError(f"File too small to be a valid GLB ({file_len} bytes < 28)")
 
+    magic, version, total_len = struct.unpack_from("<4sII", data, 0)
+    if magic != b"glTF":
+        raise ValueError(f"Bad GLB magic: {magic!r}")
+    if version != 2:
+        raise ValueError(f"Expected glTF version 2, got {version}")
+    if total_len != file_len:
+        raise ValueError(f"Length mismatch: header={total_len}, actual={file_len}")
+
+    if file_len < 20:
+        raise ValueError("Truncated GLB: missing JSON chunk header")
     json_len, json_type = struct.unpack_from("<II", data, 12)
-    assert json_type == 0x4E4F534A, "First chunk is not JSON"
-    gltf = json.loads(data[20 : 20 + json_len].decode("utf-8"))
+    if json_type != 0x4E4F534A:
+        raise ValueError(f"First chunk is not JSON (type=0x{json_type:08X})")
+    if json_len % 4 != 0:
+        raise ValueError(f"JSON chunk length is not 4-byte aligned ({json_len})")
 
     bin_header_off = 20 + json_len
+    if bin_header_off + 8 > file_len:
+        raise ValueError(
+            f"Truncated GLB: JSON chunk ({json_len} bytes) leaves insufficient bytes for BIN header (file={file_len})"
+        )
+
+    gltf = json.loads(data[20:bin_header_off].decode("utf-8"))
+
     bin_len, bin_type = struct.unpack_from("<II", data, bin_header_off)
-    assert bin_type == 0x004E4942, "Second chunk is not BIN"
-    assert bin_header_off + 8 + bin_len == len(data), "BIN chunk length mismatch"
+    if bin_type != 0x004E4942:
+        raise ValueError(f"Second chunk is not BIN (type=0x{bin_type:08X})")
+    if bin_len % 4 != 0:
+        raise ValueError(f"BIN chunk length is not 4-byte aligned ({bin_len})")
+    if bin_header_off + 8 + bin_len != file_len:
+        raise ValueError(
+            f"BIN chunk length mismatch: expected end={bin_header_off + 8 + bin_len}, actual={file_len}"
+        )
+
+    buffers = gltf.get("buffers")
+    if not isinstance(buffers, list) or not buffers or not isinstance(buffers[0], dict):
+        raise ValueError("glTF JSON missing required buffers[0] entry")
+    buf_byte_length = buffers[0].get("byteLength")
+    if buf_byte_length != bin_len:
+        raise ValueError(
+            f"buffers[0].byteLength ({buf_byte_length}) does not match BIN chunk length ({bin_len})"
+        )
+
+    meshes = gltf.get("meshes")
+    accessors = gltf.get("accessors")
+    materials = gltf.get("materials", [])
+    if not isinstance(meshes, list) or not meshes or not meshes[0].get("primitives"):
+        raise ValueError("glTF JSON missing meshes[0].primitives")
+    if not isinstance(accessors, list) or not accessors:
+        raise ValueError("glTF JSON missing accessors")
 
     # Compute overall bounding box across all POSITION accessors
     mins = [float("inf")] * 3
     maxs = [float("-inf")] * 3
     total_verts = 0
     total_tris = 0
-    for prim in gltf["meshes"][0]["primitives"]:
-        pos_acc = gltf["accessors"][prim["attributes"]["POSITION"]]
-        idx_acc = gltf["accessors"][prim["indices"]]
+    for prim in meshes[0]["primitives"]:
+        pos_acc = accessors[prim["attributes"]["POSITION"]]
+        idx_acc = accessors[prim["indices"]]
         total_verts += pos_acc["count"]
         total_tris += idx_acc["count"] // 3
         for k in range(3):
@@ -426,26 +467,65 @@ def verify_glb(path: Path) -> None:
 
     size = [maxs[k] - mins[k] for k in range(3)]
     print(f"Verified GLB: {path}")
-    print(f"  Size: {len(data):,} bytes | Materials: {len(gltf['materials'])} | Primitives: {len(gltf['meshes'][0]['primitives'])}")
+    print(
+        f"  Size: {file_len:,} bytes | Materials: {len(materials)} | Primitives: {len(meshes[0]['primitives'])}"
+    )
     print(f"  Vertices: {total_verts:,} | Triangles: {total_tris:,}")
     print(f"  Bounds min: ({mins[0]:.3f}, {mins[1]:.3f}, {mins[2]:.3f}) m")
     print(f"  Bounds max: ({maxs[0]:.3f}, {maxs[1]:.3f}, {maxs[2]:.3f}) m")
     print(f"  Dimensions: X={size[0]:.3f} m, Y={size[1]:.3f} m, Z={size[2]:.3f} m")
-    assert abs(mins[1]) < 1e-4, f"Expected bottom at y=0, got {mins[1]}"
+    if abs(mins[1]) >= 1e-4:
+        raise ValueError(f"Expected bottom at y=0, got {mins[1]}")
 
 
-def main() -> int:
+def build_arg_parser(default_output: Path) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Generate or verify a binary glTF 2.0 (.glb) sample FRC MAXSwerve CAD robot model."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Verify an existing .glb file without regenerating it.",
+    )
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help=f"Output/target .glb file path (default: {default_output}).",
+    )
+    parser.add_argument(
+        "path",
+        nargs="?",
+        type=Path,
+        default=None,
+        help="Optional positional path to the .glb file (equivalent to --output).",
+    )
+    return parser
+
+
+def main(argv: Optional[List[str]] = None) -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    args = sys.argv[1:]
-    check_only = "--check" in args
-    positional = [a for a in args if not a.startswith("--")]
-    out_path = Path(positional[0]) if positional else repo_root / "docs" / "assets" / "sample-maxswerve-cad.glb"
-    if check_only:
+    default_output = repo_root / "docs" / "assets" / "sample-maxswerve-cad.glb"
+    parser = build_arg_parser(default_output)
+    parsed = parser.parse_args(argv)
+
+    if parsed.output is not None and parsed.path is not None:
+        parser.error("Specify either --output or a positional path, not both.")
+
+    out_path = parsed.output or parsed.path or default_output
+
+    if parsed.check:
         if not out_path.exists():
             print(f"ERROR: GLB file not found: {out_path}", file=sys.stderr)
             return 1
-        verify_glb(out_path)
+        try:
+            verify_glb(out_path)
+        except (ValueError, KeyError, IndexError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            print(f"ERROR: GLB verification failed for {out_path}: {exc}", file=sys.stderr)
+            return 1
         return 0
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     glb_bytes = build_sample_robot()
     out_path.write_bytes(glb_bytes)

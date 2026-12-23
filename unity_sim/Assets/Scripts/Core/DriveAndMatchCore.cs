@@ -60,17 +60,34 @@ namespace FrcSim.Core
                 return fallback;
             }
 
-            string trimmed = value.Trim();
-            if (string.Equals(trimmed, SwerveFieldId, StringComparison.OrdinalIgnoreCase))
+            string normalized = value.Trim().Replace('_', '-');
+            if (string.Equals(normalized, SwerveFieldId, StringComparison.OrdinalIgnoreCase))
                 return DriveMode.SwerveField;
-            if (string.Equals(trimmed, SwerveRobotId, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(normalized, SwerveRobotId, StringComparison.OrdinalIgnoreCase))
                 return DriveMode.SwerveRobot;
-            if (string.Equals(trimmed, ArcadeId, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(normalized, ArcadeId, StringComparison.OrdinalIgnoreCase))
                 return DriveMode.Arcade;
-            if (string.Equals(trimmed, TankId, StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(normalized, TankId, StringComparison.OrdinalIgnoreCase))
                 return DriveMode.Tank;
 
             return fallback;
+        }
+
+        /// <summary>
+        /// Normalizes 2D swerve translational input (forward, strafe) so diagonal W+A/W+D inputs
+        /// never exceed unit magnitude (<= 1.0). Guards against NaN/Infinity.
+        /// </summary>
+        public static (double forward, double strafe) NormalizeSwerveTranslation(double forward, double strafe)
+        {
+            double fwd = (double.IsNaN(forward) || double.IsInfinity(forward)) ? 0.0 : forward;
+            double str = (double.IsNaN(strafe) || double.IsInfinity(strafe)) ? 0.0 : strafe;
+            double mag = Math.Sqrt((fwd * fwd) + (str * str));
+            if (mag > 1.0)
+            {
+                fwd /= mag;
+                str /= mag;
+            }
+            return (fwd, str);
         }
 
         public static DriveMode CycleNext(DriveMode current)
@@ -355,7 +372,7 @@ namespace FrcSim.Core
         /// </summary>
         public static WpiPose2D IntegratePose(WpiPose2D currentPose, DifferentialSwerveResult kin, double dtSeconds)
         {
-            if (dtSeconds <= 0.0)
+            if (double.IsNaN(dtSeconds) || double.IsInfinity(dtSeconds) || dtSeconds <= 0.0)
             {
                 return currentPose;
             }
@@ -381,10 +398,10 @@ namespace FrcSim.Core
 
         private static void ValidateParameters(double maxSpeedMps, double trackWidthMeters)
         {
-            if (maxSpeedMps < 0.0)
-                throw new ArgumentOutOfRangeException(nameof(maxSpeedMps), "Max speed cannot be negative.");
-            if (trackWidthMeters <= 0.0)
-                throw new ArgumentOutOfRangeException(nameof(trackWidthMeters), "Track width must be positive.");
+            if (double.IsNaN(maxSpeedMps) || double.IsInfinity(maxSpeedMps) || maxSpeedMps < 0.0)
+                throw new ArgumentOutOfRangeException(nameof(maxSpeedMps), "Max speed must be finite and non-negative.");
+            if (double.IsNaN(trackWidthMeters) || double.IsInfinity(trackWidthMeters) || trackWidthMeters <= 0.0)
+                throw new ArgumentOutOfRangeException(nameof(trackWidthMeters), "Track width must be finite and positive.");
         }
 
         private static double ApplySignedSquare(double value)
@@ -392,6 +409,10 @@ namespace FrcSim.Core
 
         private static double Clamp(double value, double min, double max)
         {
+            if (double.IsNaN(value))
+            {
+                return (0.0 >= min && 0.0 <= max) ? 0.0 : min;
+            }
             if (value < min) return min;
             if (value > max) return max;
             return value;
@@ -530,6 +551,35 @@ namespace FrcSim.Core
             return IsWithinAmpRange(wx, wy)
                 ? ScoringCommands.ScoreAmp
                 : ScoringCommands.ShootSpeaker;
+        }
+
+        /// <summary>
+        /// Classifies an NT4 scoring lastEvent string into the corresponding scoring visual command
+        /// ONLY when it represents an actual point-scoring event (e.g. "+5 AUTO SPEAKER!", "+1 TELEOP AMP!"),
+        /// ignoring informational/error strings like "OUT OF SPEAKER RANGE" or "AMP-SIDE AUTO".
+        /// </summary>
+        public static bool TryClassifyScoringVisualEvent(string lastEvent, out string scoringCommand)
+        {
+            scoringCommand = null;
+            if (string.IsNullOrWhiteSpace(lastEvent)) return false;
+
+            string upper = lastEvent.Trim().ToUpperInvariant();
+            if (!upper.StartsWith("+", StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (upper.Contains("SPEAKER"))
+            {
+                scoringCommand = ScoringCommands.ShootSpeaker;
+                return true;
+            }
+            if (upper.Contains("AMP"))
+            {
+                scoringCommand = ScoringCommands.ScoreAmp;
+                return true;
+            }
+            return false;
         }
     }
 

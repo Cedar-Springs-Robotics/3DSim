@@ -25,6 +25,27 @@ namespace FrcSim
             {
                 toggleButton.onClick.AddListener(Toggle);
             }
+            if (robotPoseBridge != null)
+            {
+                robotPoseBridge.PhysicsModeChanged += OnPhysicsModeChanged;
+            }
+            UpdateText();
+        }
+
+        private void OnDestroy()
+        {
+            if (toggleButton != null)
+            {
+                toggleButton.onClick.RemoveListener(Toggle);
+            }
+            if (robotPoseBridge != null)
+            {
+                robotPoseBridge.PhysicsModeChanged -= OnPhysicsModeChanged;
+            }
+        }
+
+        private void OnPhysicsModeChanged(bool _)
+        {
             UpdateText();
         }
 

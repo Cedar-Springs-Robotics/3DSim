@@ -39,10 +39,10 @@ class MultiDriveModeTest {
             sim.drive(0.0, 2.0, 0.0, true, DT);
         }
 
-        // Now drive in Arcade mode: throttle = +0.6, turn = +0.5 (CCW left turn) for 0.4 s (20 ticks)
-        // so modules settle to steady-state 0 deg and the robot arcs cleanly in the first quadrant
+        // Now drive in Arcade mode: throttle = +0.6, turn = +0.5 (CCW left turn) for 0.5 s (25 ticks)
+        // so modules slew from 90 deg to 0 deg with cosine scaling and settle to steady-state speed
         Pose2d startArcade = sim.getPose();
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < 25; i++) {
             sim.driveArcade(0.6, 0.5, DT);
         }
 
@@ -73,7 +73,7 @@ class MultiDriveModeTest {
         sim.setSpeedProfile(SpeedProfile.STANDARD);
         Pose2d start = sim.getPose();
 
-        // Command leftTrack = +0.8, rightTrack = -0.8 -> pure CW spin in place
+        // Command leftTrack = +0.8, rightTrack = -0.8 -> pure CW spin in place, capped cleanly at profile max omega
         for (int i = 0; i < 50; i++) {
             sim.driveTank(0.8, -0.8, DT);
         }
@@ -82,18 +82,17 @@ class MultiDriveModeTest {
         for (int i = 0; i < 4; i++) {
             assertEquals(0.0, modules[i].angle.getDegrees(), 1e-3, "Tank must lock module " + i + " to 0 deg");
         }
-        double expectedSpeed = 0.8 * SpeedProfile.STANDARD.getMaxLinearSpeedMetersPerSec();
-        assertEquals(expectedSpeed, modules[0].speedMetersPerSecond, 0.05);
-        assertEquals(expectedSpeed, modules[2].speedMetersPerSecond, 0.05);
-        assertEquals(-expectedSpeed, modules[1].speedMetersPerSecond, 0.05);
-        assertEquals(-expectedSpeed, modules[3].speedMetersPerSecond, 0.05);
+        double maxOmega = SpeedProfile.STANDARD.getMaxAngularSpeedRadPerSec();
+        double expectedCappedSpeed = 0.5 * maxOmega * Constants.Swerve.kTrackWidthMeters;
+        assertEquals(expectedCappedSpeed, modules[0].speedMetersPerSecond, 0.05);
+        assertEquals(expectedCappedSpeed, modules[2].speedMetersPerSecond, 0.05);
+        assertEquals(-expectedCappedSpeed, modules[1].speedMetersPerSecond, 0.05);
+        assertEquals(-expectedCappedSpeed, modules[3].speedMetersPerSecond, 0.05);
 
-        // Pose stays centered and spins CW (negative omega)
+        // Pose stays centered and spins CW at cleanly capped profile angular rate
         assertEquals(start.getX(), sim.getPose().getX(), 1e-3);
         assertEquals(start.getY(), sim.getPose().getY(), 1e-3);
-        double expectedOmega = (-expectedSpeed - expectedSpeed) / Constants.Swerve.kTrackWidthMeters;
-        assertEquals(expectedOmega, sim.getOmegaRadPerSec(), 0.15);
-        assertTrue(sim.getOmegaRadPerSec() < -9.0, "Expected strong CW angular velocity, got " + sim.getOmegaRadPerSec());
+        assertEquals(-maxOmega, sim.getOmegaRadPerSec(), 0.15);
     }
 
     @Test
@@ -142,6 +141,71 @@ class MultiDriveModeTest {
         Pose2d poseAfterSwitch = sim.getPose();
         double jump = poseAfterSwitch.getTranslation().getDistance(poseBeforeSwitch.getTranslation());
         assertTrue(jump < 0.15, "Pose transition from Tank to Swerve must be continuous, got jump=" + jump);
+    }
+
+    @Test
+    void swerveOptimized180DegNegativeSpeedToArcadeAndTankNeverReversesVelocity() {
+        // Put all 4 modules into optimized Swerve state: angle ~= +/-180 deg, speed < 0 (physical +X forward)
+        SwerveSim sim = new SwerveSim(Constants.Swerve.kDriveKinematics);
+        sim.setSpeedProfile(SpeedProfile.STANDARD);
+
+        // Steer modules toward +180 deg by slewing through +90 deg -> +180 deg with negative speed
+        SwerveModuleState[] toNinety = new SwerveModuleState[4];
+        for (int i = 0; i < 4; i++) {
+            toNinety[i] = new SwerveModuleState(1.0, edu.wpi.first.math.geometry.Rotation2d.fromDegrees(85.0));
+        }
+        for (int t = 0; t < 8; t++) {
+            sim.update(toNinety, DT);
+        }
+        SwerveModuleState[] to160 = new SwerveModuleState[4];
+        for (int i = 0; i < 4; i++) {
+            to160[i] = new SwerveModuleState(1.0, edu.wpi.first.math.geometry.Rotation2d.fromDegrees(160.0));
+        }
+        for (int t = 0; t < 8; t++) {
+            sim.update(to160, DT);
+        }
+        // Now command +X forward at 2.5 m/s in Swerve: modules optimize to ~180 deg with negative speed (-2.5 m/s)
+        for (int t = 0; t < 25; t++) {
+            sim.drive(2.5, 0.0, 0.0, false, DT);
+        }
+        double vxBeforeSwitch = sim.getFieldVxMetersPerSec();
+        assertTrue(vxBeforeSwitch > 2.0, "Precondition: robot should be moving +X > 2.0 m/s, got " + vxBeforeSwitch);
+        for (SwerveModuleState s : sim.getModuleStates()) {
+            assertTrue(
+                Math.abs(s.angle.getDegrees()) > 170.0 && s.speedMetersPerSecond < -1.5,
+                "Precondition: module should be in optimized (~180 deg, -v) state, got " + s
+            );
+        }
+
+        // Switch immediately to Arcade forward (throttle = +0.75, turn = 0.0):
+        // velocity MUST stay strictly positive on EVERY tick (zero reversal!)
+        for (int t = 0; t < 15; t++) {
+            sim.driveArcade(0.75, 0.0, DT);
+            assertTrue(
+                sim.getFieldVxMetersPerSec() > 1.5,
+                "Arcade tick " + t + " reversed or collapsed velocity: vx=" + sim.getFieldVxMetersPerSec()
+            );
+        }
+
+        // Repeat test for Tank mode with zeroed input (coasting to stop from optimized 180 deg / -v):
+        SwerveSim tankSim = new SwerveSim(Constants.Swerve.kDriveKinematics);
+        tankSim.setSpeedProfile(SpeedProfile.STANDARD);
+        for (int t = 0; t < 8; t++) {
+            tankSim.update(toNinety, DT);
+        }
+        for (int t = 0; t < 8; t++) {
+            tankSim.update(to160, DT);
+        }
+        for (int t = 0; t < 25; t++) {
+            tankSim.drive(2.5, 0.0, 0.0, false, DT);
+        }
+        for (int t = 0; t < 20; t++) {
+            tankSim.driveTank(0.0, 0.0, DT);
+            assertTrue(
+                tankSim.getFieldVxMetersPerSec() >= -1e-6,
+                "Tank coast tick " + t + " must never reverse velocity, got vx=" + tankSim.getFieldVxMetersPerSec()
+            );
+        }
     }
 
     @Test

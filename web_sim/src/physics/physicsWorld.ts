@@ -1,10 +1,21 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import {
+  AMP_CABINET_DEPTH_M,
+  AMP_CABINET_HEIGHT_M,
+  AMP_CABINET_WIDTH_M,
+  AMP_WALL_OFFSET_M,
+  BLUE_AMP_WPI,
+  BLUE_SPEAKER_WPI,
   FIELD_HALF_LENGTH_M,
   FIELD_HALF_WIDTH_M,
   GAME_PIECE_SPAWNS,
+  RED_AMP_WPI,
+  RED_SPEAKER_WPI,
   ROBOT_BUMPER_HALF_M,
   ROBOT_MASS_KG,
+  SPEAKER_SUBWOOFER_DEPTH_M,
+  SPEAKER_SUBWOOFER_HEIGHT_M,
+  SPEAKER_SUBWOOFER_WIDTH_M,
   STAGE_PILLAR_SPAWNS,
 } from '../core/constants';
 import { threeToWpi, wpiHeadingToThreeYawRad, wpiToThree, wrapAngleRad } from '../core/axisConverter';
@@ -42,6 +53,8 @@ export interface PhysicsRobotPose {
   y: number;
   z: number;
   yawRad: number;
+  /** Actual achieved horizontal speed in m/s (0 when blocked by walls) */
+  speedMps?: number;
 }
 
 const ROBOT_BODY_CENTER_Y = 0.135;
@@ -54,9 +67,9 @@ const PIECE_CUBE_HALF = 0.13;
  * 5 kg dynamic FRC game pieces, and the dynamic 55 kg MAXSwerve robot proxy.
  */
 export class PhysicsWorld {
-  private world!: RAPIER.World;
-  private robotBody!: RAPIER.RigidBody;
-  private robotCollider!: RAPIER.Collider;
+  private world: RAPIER.World | null = null;
+  private robotBody: RAPIER.RigidBody | null = null;
+  private robotCollider: RAPIER.Collider | null = null;
   private pieces: GamePieceBody[] = [];
   private scenarioConeBodies: RAPIER.RigidBody[] = [];
   private scenarioDefenders = new Map<string, RAPIER.RigidBody>();
@@ -78,19 +91,48 @@ export class PhysicsWorld {
 
   public async init(initialX: number, initialZ: number, initialYawRad: number): Promise<void> {
     await RAPIER.init();
+    // Free any prior WASM world to avoid memory leaks on re-initialization
+    if (this.world) {
+      this.dispose();
+    }
+    const safeX = Number.isFinite(initialX) ? initialX : 0;
+    const safeZ = Number.isFinite(initialZ) ? initialZ : 0;
+    const safeYaw = Number.isFinite(initialYawRad) ? initialYawRad : 0;
+
     this.world = new RAPIER.World({ x: 0.0, y: -9.81, z: 0.0 });
     this.buildStaticArena();
-    this.buildRobotBody(initialX, initialZ, initialYawRad);
+    this.buildRobotBody(safeX, safeZ, safeYaw);
     this.buildGamePieces();
-    this.setMode('visual');
     this.initialized = true;
+    this.setMode('visual');
+  }
+
+  public dispose(): void {
+    this.initialized = false;
+    this.pieces = [];
+    this.scenarioConeBodies = [];
+    this.scenarioDefenders.clear();
+    this.scenarioPieces = [];
+    this.hiddenPieceIds.clear();
+    this.robotBody = null;
+    this.robotCollider = null;
+    this.hasPrevTarget = false;
+    if (this.world) {
+      try {
+        this.world.free();
+      } catch {
+        // Ignore double-free errors
+      }
+      this.world = null;
+    }
   }
 
   public isReady(): boolean {
-    return this.initialized;
+    return this.initialized && this.world !== null;
   }
 
   private buildStaticArena(): void {
+    if (!this.world) return;
     // 1. Floor slab
     const floorBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
     const floorCollider = RAPIER.ColliderDesc.cuboid(14.0, 0.1, 10.0)
@@ -132,9 +174,42 @@ export class PhysicsWorld {
         .setRestitution(0.15);
       this.world.createCollider(pc, pb);
     }
+
+    // 4. Static Blue & Red Speaker Subwoofer colliders (matches arenaBuilder 3D meshes!)
+    const subHx = SPEAKER_SUBWOOFER_DEPTH_M / 2;
+    const subHy = SPEAKER_SUBWOOFER_HEIGHT_M / 2;
+    const subHz = SPEAKER_SUBWOOFER_WIDTH_M / 2;
+    const blueSpeakerAnchor = wpiToThree(0.0, BLUE_SPEAKER_WPI.y, 0);
+    const redSpeakerAnchor = wpiToThree(FIELD_HALF_LENGTH_M * 2, RED_SPEAKER_WPI.y, 0);
+    for (const [cx, cz] of [
+      [blueSpeakerAnchor.x + subHx, blueSpeakerAnchor.z],
+      [redSpeakerAnchor.x - subHx, redSpeakerAnchor.z],
+    ]) {
+      const sb = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+      const sc = RAPIER.ColliderDesc.cuboid(subHx, subHy, subHz)
+        .setTranslation(cx, subHy, cz)
+        .setFriction(0.2)
+        .setRestitution(0.1);
+      this.world.createCollider(sc, sb);
+    }
+
+    // 5. Static Blue & Red Amp Cabinet colliders on Left guardrail wall
+    const ampHx = AMP_CABINET_WIDTH_M / 2;
+    const ampHy = AMP_CABINET_HEIGHT_M / 2;
+    const ampHz = AMP_CABINET_DEPTH_M / 2;
+    for (const amp of [BLUE_AMP_WPI, RED_AMP_WPI]) {
+      const pos = wpiToThree(amp.x, amp.y - AMP_WALL_OFFSET_M, 0);
+      const ab = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+      const ac = RAPIER.ColliderDesc.cuboid(ampHx, ampHy, ampHz)
+        .setTranslation(pos.x, ampHy, pos.z)
+        .setFriction(0.2)
+        .setRestitution(0.1);
+      this.world.createCollider(ac, ab);
+    }
   }
 
   private buildRobotBody(x: number, z: number, yawRad: number): void {
+    if (!this.world) return;
     const desc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(x, ROBOT_BODY_CENTER_Y, z)
       .setRotation({ x: 0, y: Math.sin(yawRad / 2), z: 0, w: Math.cos(yawRad / 2) })
@@ -169,6 +244,7 @@ export class PhysicsWorld {
   }
 
   private buildGamePieces(): void {
+    if (!this.world) return;
     this.pieces = [];
     for (const spawn of GAME_PIECE_SPAWNS) {
       const three = wpiToThree(spawn.wpiX, spawn.wpiY, 0);
@@ -210,7 +286,7 @@ export class PhysicsWorld {
 
   public setMode(mode: SimMode, currentVisualPose?: PhysicsRobotPose): void {
     this.mode = mode;
-    if (!this.initialized) return;
+    if (!this.initialized || !this.robotBody || !this.robotCollider) return;
 
     if (mode === 'visual') {
       // Disable robot collider/body in Visual-Only mode so robot passes through pieces & walls
@@ -218,7 +294,12 @@ export class PhysicsWorld {
       this.robotBody.setEnabled(false);
     } else {
       // Enable physics body at current visual pose (clamped just inside arena walls)
-      if (currentVisualPose) {
+      if (
+        currentVisualPose &&
+        Number.isFinite(currentVisualPose.x) &&
+        Number.isFinite(currentVisualPose.z) &&
+        Number.isFinite(currentVisualPose.yawRad)
+      ) {
         const clampedX = Math.max(
           -(FIELD_HALF_LENGTH_M - ROBOT_BUMPER_HALF_M - 0.02),
           Math.min(FIELD_HALF_LENGTH_M - ROBOT_BUMPER_HALF_M - 0.02, currentVisualPose.x),
@@ -236,7 +317,8 @@ export class PhysicsWorld {
   }
 
   public teleportRobot(x: number, z: number, yawRad: number): void {
-    if (!this.initialized) return;
+    if (!this.initialized || !this.robotBody) return;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yawRad)) return;
     this.robotBody.setTranslation({ x, y: ROBOT_BODY_CENTER_Y, z }, true);
     this.robotBody.setRotation(
       { x: 0, y: Math.sin(yawRad / 2), z: 0, w: Math.cos(yawRad / 2) },
@@ -308,7 +390,7 @@ export class PhysicsWorld {
   }
 
   public clearScenarioProps(): void {
-    if (!this.initialized) {
+    if (!this.initialized || !this.world) {
       this.scenarioConeBodies = [];
       this.scenarioDefenders.clear();
       this.scenarioPieces = [];
@@ -332,7 +414,7 @@ export class PhysicsWorld {
 
   public setScenarioProps(config: ScenarioPhysicsConfig): void {
     this.clearScenarioProps();
-    if (!this.initialized) return;
+    if (!this.initialized || !this.world) return;
 
     // 1. Static cone obstacles
     if (config.cones) {
@@ -402,6 +484,9 @@ export class PhysicsWorld {
   public updateScenarioDefenders(updates: ReadonlyArray<ScenarioDefenderUpdate>): void {
     if (!this.initialized || updates.length === 0) return;
     for (const u of updates) {
+      if (!Number.isFinite(u.wpiX) || !Number.isFinite(u.wpiY) || !Number.isFinite(u.headingDeg)) {
+        continue;
+      }
       const body = this.scenarioDefenders.get(u.id);
       if (!body) continue;
       const pos = wpiToThree(u.wpiX, u.wpiY, 0);
@@ -463,11 +548,36 @@ export class PhysicsWorld {
     targetZ: number,
     targetYawRad: number,
   ): PhysicsRobotPose {
-    if (!this.initialized) {
-      return { x: targetX, y: 0, z: targetZ, yawRad: targetYawRad };
+    if (!this.initialized || !this.world || !this.robotBody) {
+      return {
+        x: Number.isFinite(targetX) ? targetX : 0,
+        y: 0,
+        z: Number.isFinite(targetZ) ? targetZ : 0,
+        yawRad: Number.isFinite(targetYawRad) ? targetYawRad : 0,
+        speedMps: 0,
+      };
+    }
+
+    // Guard against NaN / Infinity poisoning the Rapier WASM world
+    if (
+      !Number.isFinite(dtSec) ||
+      !Number.isFinite(targetX) ||
+      !Number.isFinite(targetZ) ||
+      !Number.isFinite(targetYawRad)
+    ) {
+      const pos = this.robotBody.translation();
+      const rot = this.robotBody.rotation();
+      return {
+        x: pos.x,
+        y: 0,
+        z: pos.z,
+        yawRad: wrapAngleRad(2 * Math.atan2(rot.y, rot.w)),
+        speedMps: 0,
+      };
     }
 
     const dt = Math.min(Math.max(dtSec, 1 / 240), 1 / 25);
+    const prevBodyPos = this.mode === 'physics' ? this.robotBody.translation() : null;
 
     if (this.mode === 'physics') {
       if (!this.hasPrevTarget) {
@@ -529,6 +639,10 @@ export class PhysicsWorld {
       const pos = this.robotBody.translation();
       const rot = this.robotBody.rotation();
       const yawRad = wrapAngleRad(2 * Math.atan2(rot.y, rot.w));
+      const actualSpeed =
+        prevBodyPos && dt > 0
+          ? Math.hypot(pos.x - prevBodyPos.x, pos.z - prevBodyPos.z) / dt
+          : 0;
 
       // Anti-windup: if a wall or stage pillar blocked the robot, keep goal close to actual body
       const lagX = this.goalX - pos.x;
@@ -540,7 +654,7 @@ export class PhysicsWorld {
         this.goalZ = pos.z + (lagZ / lagDist) * maxLag;
       }
 
-      return { x: pos.x, y: 0, z: pos.z, yawRad };
+      return { x: pos.x, y: 0, z: pos.z, yawRad, speedMps: actualSpeed };
     }
 
     return { x: targetX, y: 0, z: targetZ, yawRad: targetYawRad };
@@ -565,12 +679,16 @@ export class PhysicsWorld {
   }
 
   public getGamePieceSnapshots(): GamePieceSnapshot[] {
-    return this.pieces.map((p) => {
+    const snapshots: GamePieceSnapshot[] = [];
+    for (const p of this.pieces) {
+      if (!this.isGamePieceActive(p.id)) continue;
       const t = p.body.translation();
+      // Filter hidden/parked y = -10 pieces cleanly
+      if (t.y < -1.0) continue;
       const v = p.body.linvel();
       const wpi = threeToWpi(t.x, t.y, t.z);
       const displacement = Math.hypot(t.x - p.spawnThree.x, t.z - p.spawnThree.z);
-      return {
+      snapshots.push({
         id: p.id,
         kind: p.kind,
         massKg: p.massKg,
@@ -578,7 +696,8 @@ export class PhysicsWorld {
         threePosition: { x: t.x, y: t.y, z: t.z },
         speed: Math.hypot(v.x, v.y, v.z),
         displacementFromSpawn: displacement,
-      };
-    });
+      });
+    }
+    return snapshots;
   }
 }

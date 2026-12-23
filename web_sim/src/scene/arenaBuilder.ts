@@ -1,13 +1,25 @@
 import * as THREE from 'three';
 import {
+  AMP_CABINET_DEPTH_M,
+  AMP_CABINET_HEIGHT_M,
+  AMP_CABINET_WIDTH_M,
+  AMP_WALL_OFFSET_M,
+  BLUE_AMP_WPI,
+  BLUE_SPEAKER_WPI,
   FIELD_HALF_LENGTH_M,
   FIELD_HALF_WIDTH_M,
   FIELD_LENGTH_M,
   FIELD_WIDTH_M,
   GAME_PIECE_SPAWNS,
+  RED_AMP_WPI,
+  RED_SPEAKER_WPI,
+  SPEAKER_SUBWOOFER_DEPTH_M,
+  SPEAKER_SUBWOOFER_HEIGHT_M,
+  SPEAKER_SUBWOOFER_WIDTH_M,
   STAGE_PILLAR_SPAWNS,
 } from '../core/constants';
 import { wpiToThree } from '../core/axisConverter';
+import { disposeObject3DResources } from './cadLoader';
 
 export interface ScoringTargetVisual {
   glowMat: THREE.MeshStandardMaterial;
@@ -24,6 +36,7 @@ export interface ArenaAssets {
     'blue-amp': ScoringTargetVisual;
     'red-amp': ScoringTargetVisual;
   };
+  dispose: () => void;
 }
 
 /**
@@ -430,6 +443,11 @@ export function buildArena(scene: THREE.Scene): ArenaAssets {
       'blue-amp': blueAmp,
       'red-amp': redAmp,
     },
+    dispose: () => {
+      disposeObject3DResources(group);
+      group.parent?.remove(group);
+      gamePieceMeshes.clear();
+    },
   };
 }
 
@@ -633,7 +651,8 @@ function buildSpeakerStructure(
   aluminumMat: THREE.Material,
 ): ScoringTargetVisual {
   const isBlue = alliance === 'blue';
-  const anchor = wpiToThree(isBlue ? 0.0 : FIELD_LENGTH_M, FIELD_HALF_WIDTH_M, 0);
+  const speakerSpec = isBlue ? BLUE_SPEAKER_WPI : RED_SPEAKER_WPI;
+  const anchor = wpiToThree(isBlue ? 0.0 : FIELD_LENGTH_M, speakerSpec.y, 0);
   const group = new THREE.Group();
   group.name = `${alliance.toUpperCase()}_Speaker`;
   group.position.set(anchor.x, 0, anchor.z);
@@ -662,8 +681,15 @@ function buildSpeakerStructure(
   });
 
   // 1. Angled subwoofer base protruding 0.95 m into field (kept low so Blue/Red 2 POV sees over it)
-  const subBase = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 2.05), hoodDarkMat);
-  subBase.position.set(0.475, 0.11, 0);
+  const subBase = new THREE.Mesh(
+    new THREE.BoxGeometry(
+      SPEAKER_SUBWOOFER_DEPTH_M,
+      SPEAKER_SUBWOOFER_HEIGHT_M,
+      SPEAKER_SUBWOOFER_WIDTH_M,
+    ),
+    hoodDarkMat,
+  );
+  subBase.position.set(SPEAKER_SUBWOOFER_DEPTH_M / 2, SPEAKER_SUBWOOFER_HEIGHT_M / 2, 0);
   subBase.castShadow = true;
   subBase.receiveShadow = true;
   group.add(subBase);
@@ -760,7 +786,11 @@ function buildSpeakerStructure(
 
   parent.add(group);
 
-  const targetThree = wpiToThree(isBlue ? 0.52 : FIELD_LENGTH_M - 0.52, FIELD_HALF_WIDTH_M, 1.98);
+  const targetThree = wpiToThree(
+    isBlue ? speakerSpec.x + 0.22 : speakerSpec.x - 0.22,
+    speakerSpec.y,
+    speakerSpec.z + 0.03,
+  );
   return {
     glowMat,
     baseEmissiveIntensity: 1.8,
@@ -769,9 +799,7 @@ function buildSpeakerStructure(
 }
 
 /**
- * Builds a glowing 3D FRC Amp vertical wall scoring pocket on the Left guardrail wall (wy = 8.15).
- * - Blue Amp: wx = 2.4, wy = 8.15
- * - Red Amp:  wx = 14.06, wy = 8.15
+ * Builds a glowing 3D FRC Amp vertical wall scoring pocket aligned to single-source constants.
  */
 function buildAmpStructure(
   parent: THREE.Group,
@@ -780,8 +808,8 @@ function buildAmpStructure(
   aluminumMat: THREE.Material,
 ): ScoringTargetVisual {
   const isBlue = alliance === 'blue';
-  const wx = isBlue ? 2.4 : 14.06;
-  const anchor = wpiToThree(wx, 8.15, 0);
+  const ampSpec = isBlue ? BLUE_AMP_WPI : RED_AMP_WPI;
+  const anchor = wpiToThree(ampSpec.x, ampSpec.y - AMP_WALL_OFFSET_M, 0);
 
   const group = new THREE.Group();
   group.name = `${alliance.toUpperCase()}_Amp`;
@@ -803,8 +831,11 @@ function buildAmpStructure(
   });
 
   // Wall-mounted steel Amp cabinet
-  const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.98, 1.32, 0.22), steelMat);
-  cabinet.position.set(0, 0.66, 0);
+  const cabinet = new THREE.Mesh(
+    new THREE.BoxGeometry(AMP_CABINET_WIDTH_M, AMP_CABINET_HEIGHT_M, AMP_CABINET_DEPTH_M),
+    steelMat,
+  );
+  cabinet.position.set(0, AMP_CABINET_HEIGHT_M / 2, 0);
   cabinet.castShadow = true;
   cabinet.receiveShadow = true;
   group.add(cabinet);
@@ -831,7 +862,7 @@ function buildAmpStructure(
   botBar.position.set(0, 0.64, 0.13);
   group.add(botBar);
 
-  // Subtle floor zone apron marker right in front of Amp
+  // Subtle floor zone apron marker right in front of Amp (polygonOffset prevents far-camera z-fighting)
   const floorApron = new THREE.Mesh(
     new THREE.PlaneGeometry(1.2, 0.45),
     new THREE.MeshStandardMaterial({
@@ -841,6 +872,9 @@ function buildAmpStructure(
       transparent: true,
       opacity: 0.42,
       roughness: 0.7,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     }),
   );
   floorApron.rotation.x = -Math.PI / 2;
@@ -865,7 +899,7 @@ function buildAmpStructure(
 
   parent.add(group);
 
-  const targetThree = wpiToThree(wx, 8.05, 0.92);
+  const targetThree = wpiToThree(ampSpec.x, ampSpec.y - 0.18, ampSpec.z);
   return {
     glowMat,
     baseEmissiveIntensity: 1.75,

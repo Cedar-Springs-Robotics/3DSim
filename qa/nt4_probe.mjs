@@ -4,10 +4,12 @@
  *
  * Verifies:
  *  1. Live WebSocket connection to ws://127.0.0.1:5810/nt/qa-probe
- *  2. All required /sim/robot/* and /sim/modules/0..3/* topics announced & populated
- *  3. Telemetry update rate >= 35 Hz (target 50 Hz) and monotonically advancing heartbeat
- *  4. Reset command (/sim/control/reset) returns robot to (2.0, 4.115, 0.0)
- *  5. Live coordinate signs & 4-module kinematics:
+ *  2. All 32 required /sim/* telemetry topics announced & populated
+ *     (17 core robot/module topics + 15 multi-drive/match/scoring topics)
+ *  3. Safe JSON/MsgPack parsing with 0 protocol parse errors and RTT-synced / 0 timestamps
+ *  4. Telemetry update rate >= 35 Hz (target 50 Hz) and monotonically advancing heartbeat
+ *  5. Reset command (/sim/control/reset) returns robot to (2.0, 4.115, 0.0)
+ *  6. Live coordinate signs & 4-module kinematics:
  *     - +vx -> +X (toward Red wall)
  *     - +vy -> +Y (strafe left from Blue POV)
  *     - +omega -> +heading (CCW rotation)
@@ -18,7 +20,8 @@ import WebSocket from 'ws';
 import { encode, decodeMulti } from '@msgpack/msgpack';
 
 const NT4_URL = process.env.NT4_URL || 'ws://127.0.0.1:5810/nt/qa-probe';
-const REQUIRED_TOPICS = [
+
+const CORE_TOPICS = [
   '/sim/robot/x',
   '/sim/robot/y',
   '/sim/robot/heading',
@@ -38,6 +41,26 @@ const REQUIRED_TOPICS = [
   '/sim/modules/3/speed',
 ];
 
+const EXTENDED_TOPICS = [
+  '/sim/robot/driveMode',
+  '/sim/robot/speedProfile',
+  '/sim/match/phase',
+  '/sim/match/timeRemaining',
+  '/sim/match/autonSelected',
+  '/sim/match/autonStep',
+  '/sim/scoring/hasGamePiece',
+  '/sim/scoring/totalScore',
+  '/sim/scoring/autoScore',
+  '/sim/scoring/teleopScore',
+  '/sim/scoring/speakerCount',
+  '/sim/scoring/ampCount',
+  '/sim/scoring/leaveBonus',
+  '/sim/scoring/lastEvent',
+  '/sim/scoring/lastEventSeq',
+];
+
+const REQUIRED_TOPICS = [...CORE_TOPICS, ...EXTENDED_TOPICS];
+
 const TYPE_CODES = {
   boolean: 0,
   double: 1,
@@ -51,8 +74,7 @@ function sleep(ms) {
 }
 
 function normalizeAngleDeg(deg) {
-  let a = ((deg + 180) % 360 + 360) % 360 - 180;
-  return a;
+  return (((deg + 180) % 360) + 360) % 360 - 180;
 }
 
 class Nt4ProbeClient {
@@ -67,6 +89,40 @@ class Nt4ProbeClient {
     this.pubIds = new Map();
     this.nextPubUid = 100;
     this.resetCounter = 0;
+    this.parseErrors = [];
+    this.hasTimeSync = false;
+    this.serverTimeOffsetUs = 0;
+    this.lastRttUs = null;
+    this.lastSentTimestampUs = 0;
+  }
+
+  localTimeUs() {
+    return Math.round(performance.now() * 1000);
+  }
+
+  /**
+   * NT4 v4.1 timestamp helper:
+   * Returns 0 (server-now) before RTT sync completes, and monotonic server-aligned
+   * microseconds after receiving a -1 RTT timestamp response.
+   */
+  getTimestampUs() {
+    if (!this.hasTimeSync) {
+      return 0;
+    }
+    const candidate = Math.max(1, this.localTimeUs() + this.serverTimeOffsetUs);
+    const ts = Math.max(this.lastSentTimestampUs + 1, candidate);
+    this.lastSentTimestampUs = ts;
+    return ts;
+  }
+
+  sendTimestampPing() {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      const frame = [-1, 0, TYPE_CODES.int, this.localTimeUs()];
+      this.ws.send(Buffer.from(encode(frame)));
+    } catch (err) {
+      this.parseErrors.push(`timestampPing send error: ${err?.message || err}`);
+    }
   }
 
   connect() {
@@ -84,6 +140,8 @@ class Nt4ProbeClient {
 
       ws.on('open', () => {
         clearTimeout(timer);
+        // Kick off NT4 RTT timestamp sync
+        this.sendTimestampPing();
         // Subscribe to /sim/ prefix at 20ms (50 Hz)
         this.sendJson([
           {
@@ -109,6 +167,8 @@ class Nt4ProbeClient {
         this.publishTopic('/sim/control/resetY', 'double');
         this.publishTopic('/sim/control/resetHeading', 'double');
         this.publishTopic('/sim/control/mode', 'string');
+        this.publishTopic('/sim/control/driveMode', 'string');
+        this.publishTopic('/sim/control/speedProfile', 'string');
         resolve();
       });
 
@@ -128,6 +188,7 @@ class Nt4ProbeClient {
   }
 
   sendJson(msgs) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify(msgs));
   }
 
@@ -150,40 +211,74 @@ class Nt4ProbeClient {
   setValue(name, value) {
     const entry = this.pubIds.get(name);
     if (!entry) throw new Error(`Topic not published: ${name}`);
-    const tsUs = Math.floor(performance.now() * 1000);
+    const tsUs = this.getTimestampUs();
     const frame = [entry.pubuid, tsUs, TYPE_CODES[entry.type], value];
     const encoded = encode(frame);
     this.ws.send(Buffer.from(encoded));
   }
 
   handleText(raw) {
-    const messages = JSON.parse(raw);
+    let messages;
+    try {
+      messages = JSON.parse(raw);
+    } catch (err) {
+      this.parseErrors.push(`Invalid JSON frame: ${err?.message || err}`);
+      return;
+    }
+    if (!Array.isArray(messages)) {
+      this.parseErrors.push('NT4 text message is not a JSON array');
+      return;
+    }
     for (const msg of messages) {
+      if (!msg || typeof msg !== 'object') continue;
       if (msg.method === 'announce' && msg.params) {
         const { name, id } = msg.params;
-        this.topicIdToName.set(id, name);
-        this.topicNameToId.set(name, id);
+        if (typeof id === 'number' && typeof name === 'string') {
+          this.topicIdToName.set(id, name);
+          this.topicNameToId.set(name, id);
+        }
       } else if (msg.method === 'unannounce' && msg.params) {
         const { name, id } = msg.params;
-        this.topicIdToName.delete(id);
-        this.topicNameToId.delete(name);
+        if (typeof id === 'number') this.topicIdToName.delete(id);
+        if (typeof name === 'string') {
+          this.topicNameToId.delete(name);
+          this.values.delete(name);
+        }
       }
     }
   }
 
   handleBinary(buf) {
     const bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-    for (const frame of decodeMulti(bytes)) {
-      if (!Array.isArray(frame) || frame.length < 4) continue;
-      const [topicId, timestampUs, _typeCode, value] = frame;
-      if (topicId < 0) continue; // server timestamp ping
-      const name = this.topicIdToName.get(topicId);
-      if (!name) continue;
-      this.values.set(name, value);
-      this.updateCounts.set(name, (this.updateCounts.get(name) || 0) + 1);
-      if (name === '/sim/robot/heartbeat') {
-        this.heartbeatSamples.push({ tMs: performance.now(), tsUs: timestampUs, val: value });
+    try {
+      for (const frame of decodeMulti(bytes)) {
+        if (!Array.isArray(frame) || frame.length < 4) {
+          this.parseErrors.push('Malformed MsgPack frame (expected 4-element array)');
+          continue;
+        }
+        const [topicId, timestampUs, _typeCode, value] = frame;
+        if (topicId === -1) {
+          // Server RTT timestamp sync response: [-1, serverTimeUs, 2, clientTimeUs]
+          if (typeof timestampUs === 'number' && Number.isFinite(timestampUs) && typeof value === 'number' && Number.isFinite(value)) {
+            const nowUs = this.localTimeUs();
+            const rttUs = Math.max(0, nowUs - value);
+            this.lastRttUs = rttUs;
+            this.serverTimeOffsetUs = Math.round(timestampUs + rttUs / 2 - nowUs);
+            this.hasTimeSync = true;
+          }
+          continue;
+        }
+        if (topicId < 0) continue;
+        const name = this.topicIdToName.get(topicId);
+        if (!name) continue;
+        this.values.set(name, value);
+        this.updateCounts.set(name, (this.updateCounts.get(name) || 0) + 1);
+        if (name === '/sim/robot/heartbeat') {
+          this.heartbeatSamples.push({ tMs: performance.now(), tsUs: timestampUs, val: value });
+        }
       }
+    } catch (err) {
+      this.parseErrors.push(`MsgPack decode error: ${err?.message || err}`);
     }
   }
 
@@ -216,10 +311,11 @@ class Nt4ProbeClient {
 
   async resetPose(x = 2.0, y = 4.115, heading = 0.0) {
     await this.setDrive(0, 0, 0, true);
+    this.setValue('/sim/control/driveMode', 'swerve-field');
+    this.setValue('/sim/control/speedProfile', 'standard');
     this.setValue('/sim/control/resetX', x);
     this.setValue('/sim/control/resetY', y);
     this.setValue('/sim/control/resetHeading', heading);
-    // Ensure counter is strictly greater than any existing reset value
     const currentReset = Number(this.get('/sim/control/reset') || 0);
     this.resetCounter = Math.max(this.resetCounter + 1, currentReset + 1);
     this.setValue('/sim/control/reset', this.resetCounter);
@@ -242,7 +338,11 @@ async function main() {
     url: NT4_URL,
     connected: false,
     protocol: null,
+    expectedTopicCount: REQUIRED_TOPICS.length,
     missingTopics: [],
+    hasTimeSync: false,
+    rttUs: null,
+    parseErrors: [],
     measuredHz: 0,
     heartbeatDelta: 0,
     checks: {},
@@ -256,20 +356,53 @@ async function main() {
     results.protocol = client.ws.protocol;
     console.log(`[nt4_probe] Connected (subprotocol=${results.protocol})`);
 
-    // Wait up to 4s for all required topics to be populated
+    // Wait up to 5s for all 32 required topics to be populated
     const startWait = performance.now();
-    while (performance.now() - startWait < 4000) {
+    while (performance.now() - startWait < 5000) {
       const missing = REQUIRED_TOPICS.filter((t) => !client.values.has(t));
       if (missing.length === 0) break;
       await sleep(100);
     }
 
     results.missingTopics = REQUIRED_TOPICS.filter((t) => !client.values.has(t));
+    results.hasTimeSync = client.hasTimeSync;
+    results.rttUs = client.lastRttUs;
+    assert(
+      REQUIRED_TOPICS.length === 32,
+      `Expected 32 required /sim/* topics configured, found ${REQUIRED_TOPICS.length}`
+    );
     assert(
       results.missingTopics.length === 0,
-      `Missing required NT4 topics: ${results.missingTopics.join(', ')}`
+      `Missing required NT4 topics (${results.missingTopics.length}/${REQUIRED_TOPICS.length}): ${results.missingTopics.join(', ')}`
     );
-    console.log(`[nt4_probe] All ${REQUIRED_TOPICS.length} required /sim/ topics received.`);
+    console.log(
+      `[nt4_probe] All ${REQUIRED_TOPICS.length} required /sim/* topics received (timeSync=${client.hasTimeSync}, rttUs=${client.lastRttUs ?? 'n/a'}).`
+    );
+
+    // Validate types/values of the 15 extended multi-drive / match / scoring topics
+    assert(typeof client.get('/sim/robot/driveMode') === 'string', 'driveMode must be string');
+    assert(typeof client.get('/sim/robot/speedProfile') === 'string', 'speedProfile must be string');
+    assert(typeof client.get('/sim/match/phase') === 'string', 'match/phase must be string');
+    assert(Number.isFinite(client.get('/sim/match/timeRemaining')), 'match/timeRemaining must be finite number');
+    assert(typeof client.get('/sim/match/autonSelected') === 'string', 'match/autonSelected must be string');
+    assert(typeof client.get('/sim/match/autonStep') === 'string', 'match/autonStep must be string');
+    assert(typeof client.get('/sim/scoring/hasGamePiece') === 'boolean', 'scoring/hasGamePiece must be boolean');
+    assert(Number.isFinite(client.get('/sim/scoring/totalScore')), 'scoring/totalScore must be finite number');
+    assert(Number.isFinite(client.get('/sim/scoring/autoScore')), 'scoring/autoScore must be finite number');
+    assert(Number.isFinite(client.get('/sim/scoring/teleopScore')), 'scoring/teleopScore must be finite number');
+    assert(Number.isFinite(client.get('/sim/scoring/speakerCount')), 'scoring/speakerCount must be finite number');
+    assert(Number.isFinite(client.get('/sim/scoring/ampCount')), 'scoring/ampCount must be finite number');
+    assert(typeof client.get('/sim/scoring/leaveBonus') === 'boolean', 'scoring/leaveBonus must be boolean');
+    assert(typeof client.get('/sim/scoring/lastEvent') === 'string', 'scoring/lastEvent must be string');
+    assert(Number.isFinite(client.get('/sim/scoring/lastEventSeq')), 'scoring/lastEventSeq must be finite number');
+    results.checks.all32Topics = {
+      pass: true,
+      count: REQUIRED_TOPICS.length,
+      driveMode: client.get('/sim/robot/driveMode'),
+      speedProfile: client.get('/sim/robot/speedProfile'),
+      matchPhase: client.get('/sim/match/phase'),
+      autonSelected: client.get('/sim/match/autonSelected'),
+    };
 
     // Measure telemetry rate over 1.5s
     client.heartbeatSamples = [];
@@ -384,7 +517,14 @@ async function main() {
 
     // Clean reset
     await client.resetPose(2.0, 4.115, 0.0);
-    console.log('[nt4_probe] ALL NT4 50 Hz & COORDINATE SIGN CHECKS PASSED!');
+
+    results.parseErrors = client.parseErrors;
+    assert(
+      client.parseErrors.length === 0,
+      `Protocol parse errors encountered: ${client.parseErrors.join('; ')}`
+    );
+
+    console.log('[nt4_probe] ALL 32 NT4 TOPICS, 50 Hz & COORDINATE SIGN CHECKS PASSED!');
     console.log('NT4_PROBE_JSON=' + JSON.stringify(results));
   } finally {
     client.close();

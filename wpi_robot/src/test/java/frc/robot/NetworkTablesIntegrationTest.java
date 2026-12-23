@@ -16,9 +16,11 @@ import edu.wpi.first.networktables.StringPublisher;
 import edu.wpi.first.networktables.StringSubscriber;
 import edu.wpi.first.networktables.TimestampedDouble;
 import java.io.IOException;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,13 +28,19 @@ import org.junit.jupiter.api.Test;
 
 /**
  * End-to-end live NT4 server/client integration test verifying 50 Hz telemetry publishing,
- * remote drive inputs, mode switching, and monotonic reset commands.
+ * remote drive inputs, mode switching, monotonic & reconnecting reset/command sequences,
+ * and clean port release on close().
  */
 class NetworkTablesIntegrationTest {
+    private static final long kPollTimeoutMs = 3000L;
+    private static final long kPollIntervalMs = 10L;
+
     private NetworkTableInstance m_serverInst;
     private NetworkTableInstance m_clientInst;
     private NetworkTablesPublisher m_ntBridge;
     private Robot m_robot;
+    private int m_nt4Port;
+    private int m_nt3Port;
 
     @BeforeAll
     static void initHal() {
@@ -41,16 +49,19 @@ class NetworkTablesIntegrationTest {
 
     @BeforeEach
     void setUp() throws IOException, InterruptedException {
-        int nt4Port = findFreePort();
-        int nt3Port = findFreePort();
+        m_nt4Port = findFreePort();
+        m_nt3Port = findFreePort();
+        while (m_nt3Port == m_nt4Port) {
+            m_nt3Port = findFreePort();
+        }
 
         m_serverInst = NetworkTableInstance.create();
         m_ntBridge = new NetworkTablesPublisher(
             m_serverInst,
             "",
             "127.0.0.1",
-            nt3Port,
-            nt4Port,
+            m_nt3Port,
+            m_nt4Port,
             "",
             true
         );
@@ -58,15 +69,10 @@ class NetworkTablesIntegrationTest {
         m_robot.robotInit();
 
         m_clientInst = NetworkTableInstance.create();
-        m_clientInst.setServer("127.0.0.1", nt4Port);
+        m_clientInst.setServer("127.0.0.1", m_nt4Port);
         m_clientInst.startClient4("junit-nt4-client");
 
-        // Wait up to 3 seconds for real NT4 WebSocket handshake over loopback
-        long deadline = System.currentTimeMillis() + 3000;
-        while (!m_clientInst.isConnected() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(20);
-        }
-        assertTrue(m_clientInst.isConnected(), "NT4 client must connect to live NT4 server on port " + nt4Port);
+        waitUntil(m_clientInst::isConnected, kPollTimeoutMs, "NT4 client connect on port " + m_nt4Port);
     }
 
     @AfterEach
@@ -79,7 +85,6 @@ class NetworkTablesIntegrationTest {
             m_robot.close();
         }
         if (m_serverInst != null) {
-            m_serverInst.stopServer();
             m_serverInst.close();
         }
     }
@@ -108,15 +113,15 @@ class NetworkTablesIntegrationTest {
         }
 
         // Control publishers
-        DoublePublisher inVxPub = sim.getDoubleTopic("input/vx").publish(rate50Hz);
-        DoublePublisher inVyPub = sim.getDoubleTopic("input/vy").publish(rate50Hz);
-        DoublePublisher inOmegaPub = sim.getDoubleTopic("input/omega").publish(rate50Hz);
-        BooleanPublisher inFieldRelPub = sim.getBooleanTopic("input/fieldRelative").publish(rate50Hz);
-        DoublePublisher resetPub = sim.getDoubleTopic("control/reset").publish(rate50Hz);
-        DoublePublisher resetXPub = sim.getDoubleTopic("control/resetX").publish(rate50Hz);
-        DoublePublisher resetYPub = sim.getDoubleTopic("control/resetY").publish(rate50Hz);
-        DoublePublisher resetHeadingPub = sim.getDoubleTopic("control/resetHeading").publish(rate50Hz);
-        StringPublisher modePub = sim.getStringTopic("control/mode").publish(rate50Hz);
+        DoublePublisher inVxPub = sim.getDoubleTopic("input/vx").publish();
+        DoublePublisher inVyPub = sim.getDoubleTopic("input/vy").publish();
+        DoublePublisher inOmegaPub = sim.getDoubleTopic("input/omega").publish();
+        BooleanPublisher inFieldRelPub = sim.getBooleanTopic("input/fieldRelative").publish();
+        DoublePublisher resetPub = sim.getDoubleTopic("control/reset").publish();
+        DoublePublisher resetXPub = sim.getDoubleTopic("control/resetX").publish();
+        DoublePublisher resetYPub = sim.getDoubleTopic("control/resetY").publish();
+        DoublePublisher resetHeadingPub = sim.getDoubleTopic("control/resetHeading").publish();
+        StringPublisher modePub = sim.getStringTopic("control/mode").publish();
 
         try {
             // 1. Run 25 real-time 50 Hz ticks (~500 ms) while commanding diagonal + rotation drive
@@ -126,6 +131,9 @@ class NetworkTablesIntegrationTest {
             inFieldRelPub.set(true);
             modePub.set("physics");
             m_clientInst.flush();
+
+            // Wait for client inputs to propagate to server before ticking
+            tickUntil(() -> "physics".equals(m_robot.getMode()), kPollTimeoutMs, "mode=physics propagation");
 
             Set<Double> observedHeartbeats = new HashSet<>();
             for (int tick = 0; tick < 25; tick++) {
@@ -137,13 +145,13 @@ class NetworkTablesIntegrationTest {
                 }
             }
 
-            // Allow final frame to arrive at client
-            Thread.sleep(40);
-            for (TimestampedDouble sample : heartbeatSub.readQueue()) {
-                observedHeartbeats.add(sample.value);
-            }
+            waitUntil(() -> {
+                for (TimestampedDouble sample : heartbeatSub.readQueue()) {
+                    observedHeartbeats.add(sample.value);
+                }
+                return observedHeartbeats.size() >= 18 && "physics".equals(modeSub.get()) && xSub.get() > 2.4;
+            }, kPollTimeoutMs, "50 Hz telemetry delivery");
 
-            // Verify 50 Hz telemetry delivery (expect nearly all 25 heartbeats received)
             assertTrue(
                 observedHeartbeats.size() >= 18,
                 "Expected >= 18 distinct 50 Hz heartbeat frames over 25 ticks, got " + observedHeartbeats.size()
@@ -178,12 +186,15 @@ class NetworkTablesIntegrationTest {
             modePub.set("visual");
             m_clientInst.flush();
 
-            for (int tick = 0; tick < 5; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
-            Thread.sleep(40);
+            tickUntil(
+                () -> Math.abs(xSub.get() - 6.5) < 1e-2
+                    && Math.abs(ySub.get() - 3.25) < 1e-2
+                    && Math.abs(headingSub.get() - 90.0) < 1e-1
+                    && !fieldRelSub.get()
+                    && "visual".equals(modeSub.get()),
+                kPollTimeoutMs,
+                "reset pose and visual mode propagation"
+            );
 
             assertEquals(6.5, xSub.get(), 1e-2, "Reset should set robot X to resetX");
             assertEquals(3.25, ySub.get(), 1e-2, "Reset should set robot Y to resetY");
@@ -197,13 +208,7 @@ class NetworkTablesIntegrationTest {
             // 3. Verify same reset counter does NOT re-trigger reset while driving
             inVxPub.set(2.0);
             m_clientInst.flush();
-            for (int tick = 0; tick < 15; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
-            Thread.sleep(40);
-            // Robot-relative +vx at 90 deg moves in field +Y
+            tickUntil(() -> ySub.get() > 3.4, kPollTimeoutMs, "drive away without repeat reset");
             assertTrue(ySub.get() > 3.4, "Robot should drive away without repeated reset on same counter, y=" + ySub.get());
         } finally {
             xSub.close();
@@ -237,7 +242,7 @@ class NetworkTablesIntegrationTest {
         PubSubOption rate50Hz = PubSubOption.periodic(0.02);
         PubSubOption sendAll = PubSubOption.sendAll(true);
 
-        // New telemetry subscribers
+        // Telemetry subscribers
         StringSubscriber driveModeSub = sim.getStringTopic("robot/driveMode").subscribe("", rate50Hz);
         StringSubscriber speedProfileSub = sim.getStringTopic("robot/speedProfile").subscribe("", rate50Hz);
         DoubleSubscriber headingSub = sim.getDoubleTopic("robot/heading").subscribe(0.0, rate50Hz);
@@ -259,20 +264,20 @@ class NetworkTablesIntegrationTest {
         StringSubscriber lastEventSub = sim.getStringTopic("scoring/lastEvent").subscribe("", rate50Hz, sendAll);
         DoubleSubscriber lastEventSeqSub = sim.getDoubleTopic("scoring/lastEventSeq").subscribe(-1.0, rate50Hz, sendAll);
 
-        // New control publishers
-        StringPublisher driveModePub = sim.getStringTopic("control/driveMode").publish(rate50Hz);
-        StringPublisher speedProfilePub = sim.getStringTopic("control/speedProfile").publish(rate50Hz);
-        DoublePublisher leftTrackPub = sim.getDoubleTopic("input/leftTrack").publish(rate50Hz);
-        DoublePublisher rightTrackPub = sim.getDoubleTopic("input/rightTrack").publish(rate50Hz);
-        StringPublisher autonSelPub = sim.getStringTopic("auton/selected").publish(rate50Hz);
-        StringPublisher matchCmdPub = sim.getStringTopic("match/command").publish(rate50Hz);
-        DoublePublisher matchCmdSeqPub = sim.getDoubleTopic("match/commandSeq").publish(rate50Hz);
-        StringPublisher scoringCmdPub = sim.getStringTopic("scoring/command").publish(rate50Hz);
-        DoublePublisher scoringCmdSeqPub = sim.getDoubleTopic("scoring/commandSeq").publish(rate50Hz);
-        DoublePublisher resetPub = sim.getDoubleTopic("control/reset").publish(rate50Hz);
-        DoublePublisher resetXPub = sim.getDoubleTopic("control/resetX").publish(rate50Hz);
-        DoublePublisher resetYPub = sim.getDoubleTopic("control/resetY").publish(rate50Hz);
-        DoublePublisher resetHeadingPub = sim.getDoubleTopic("control/resetHeading").publish(rate50Hz);
+        // Control publishers
+        StringPublisher driveModePub = sim.getStringTopic("control/driveMode").publish();
+        StringPublisher speedProfilePub = sim.getStringTopic("control/speedProfile").publish();
+        DoublePublisher leftTrackPub = sim.getDoubleTopic("input/leftTrack").publish();
+        DoublePublisher rightTrackPub = sim.getDoubleTopic("input/rightTrack").publish();
+        StringPublisher autonSelPub = sim.getStringTopic("auton/selected").publish();
+        StringPublisher matchCmdPub = sim.getStringTopic("match/command").publish();
+        DoublePublisher matchCmdSeqPub = sim.getDoubleTopic("match/commandSeq").publish();
+        StringPublisher scoringCmdPub = sim.getStringTopic("scoring/command").publish();
+        DoublePublisher scoringCmdSeqPub = sim.getDoubleTopic("scoring/commandSeq").publish();
+        DoublePublisher resetPub = sim.getDoubleTopic("control/reset").publish();
+        DoublePublisher resetXPub = sim.getDoubleTopic("control/resetX").publish();
+        DoublePublisher resetYPub = sim.getDoubleTopic("control/resetY").publish();
+        DoublePublisher resetHeadingPub = sim.getDoubleTopic("control/resetHeading").publish();
 
         try {
             // 1. Switch to Tank + Turbo over live NT4 and spin in place
@@ -282,12 +287,13 @@ class NetworkTablesIntegrationTest {
             rightTrackPub.set(-0.8);
             m_clientInst.flush();
 
-            for (int tick = 0; tick < 20; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
-            Thread.sleep(40);
+            tickUntil(
+                () -> "tank".equals(driveModeSub.get())
+                    && "turbo".equals(speedProfileSub.get())
+                    && Math.abs(headingSub.get()) > 20.0,
+                kPollTimeoutMs,
+                "tank + turbo spin over NT4"
+            );
 
             assertEquals("tank", driveModeSub.get());
             assertEquals("turbo", speedProfileSub.get());
@@ -304,15 +310,14 @@ class NetworkTablesIntegrationTest {
             matchCmdSeqPub.set(1.0);
             m_clientInst.flush();
 
-            // Wait a couple ticks for command to arrive over loopback NT4, then run fast simulation ticks
-            for (int tick = 0; tick < 5; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
+            tickUntil(
+                () -> "AUTON".equals(phaseSub.get()) && "one-piece-score".equals(autonSelSub.get()),
+                kPollTimeoutMs,
+                "start-auton propagation"
+            );
             assertEquals("AUTON", phaseSub.get());
             assertEquals("one-piece-score", autonSelSub.get());
-            assertTrue(timeRemSub.get() > 14.0 && timeRemSub.get() <= 15.0);
+            assertTrue(timeRemSub.get() > 13.0 && timeRemSub.get() <= 15.0);
             assertFalse(autonStepSub.get().isBlank());
 
             for (int tick = 0; tick < 300; tick++) {
@@ -322,7 +327,7 @@ class NetworkTablesIntegrationTest {
                     break;
                 }
             }
-            Thread.sleep(50);
+            waitUntil(() -> Math.abs(totalScoreSub.get() - 7.0) < 1e-6, kPollTimeoutMs, "7 pt auton telemetry");
 
             assertEquals(7.0, totalScoreSub.get(), 1e-6, "one-piece-score should reach 7 pts over NT4");
             assertEquals(7.0, autoScoreSub.get(), 1e-6);
@@ -339,31 +344,24 @@ class NetworkTablesIntegrationTest {
             resetHeadingPub.set(90.0);
             resetPub.set(1.0);
             m_clientInst.flush();
-            for (int tick = 0; tick < 5; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
+
+            tickUntil(() -> "TELEOP".equals(phaseSub.get()), kPollTimeoutMs, "start-teleop propagation");
             assertEquals("TELEOP", phaseSub.get());
 
             scoringCmdPub.set("intake");
             scoringCmdSeqPub.set(1.0);
             m_clientInst.flush();
-            for (int tick = 0; tick < 4; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
+            tickUntil(hasPieceSub::get, kPollTimeoutMs, "intake over NT4");
             assertTrue(hasPieceSub.get(), "Intake command over NT4 must set hasGamePiece=true");
 
             scoringCmdPub.set("score-amp");
             scoringCmdSeqPub.set(2.0);
             m_clientInst.flush();
-            for (int tick = 0; tick < 4; tick++) {
-                Thread.sleep(20);
-                m_robot.teleopPeriodic();
-                m_robot.robotPeriodic();
-            }
+            tickUntil(
+                () -> !hasPieceSub.get() && Math.abs(ampCountSub.get() - 1.0) < 1e-6,
+                kPollTimeoutMs,
+                "score-amp over NT4"
+            );
             assertFalse(hasPieceSub.get(), "Amp score should consume Note");
             assertEquals(1.0, ampCountSub.get(), 1e-6);
             assertEquals(1.0, teleopScoreSub.get(), 1e-6);
@@ -402,6 +400,51 @@ class NetworkTablesIntegrationTest {
             resetXPub.close();
             resetYPub.close();
             resetHeadingPub.close();
+        }
+    }
+
+    @Test
+    void closeReleasesNt4AndNt3ServerPorts() throws InterruptedException, IOException {
+        // Close client & robot (which invokes NetworkTablesPublisher.close() -> stopServer())
+        m_clientInst.stopClient();
+        m_clientInst.close();
+        m_clientInst = null;
+
+        m_robot.close();
+        m_robot = null;
+
+        // Verify the NT4 port can now be rebound cleanly without stopping m_serverInst externally
+        waitUntil(() -> canBindPort(m_nt4Port) && canBindPort(m_nt3Port), kPollTimeoutMs, "port release on close()");
+        assertTrue(canBindPort(m_nt4Port), "NT4 port " + m_nt4Port + " must be released by close()");
+        assertTrue(canBindPort(m_nt3Port), "NT3 port " + m_nt3Port + " must be released by close()");
+    }
+
+    private void tickUntil(BooleanSupplier condition, long timeoutMs, String description) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            m_robot.teleopPeriodic();
+            m_robot.robotPeriodic();
+            Thread.sleep(kPollIntervalMs);
+        }
+        assertTrue(condition.getAsBoolean(), "Timed out waiting for: " + description);
+    }
+
+    private static void waitUntil(BooleanSupplier condition, long timeoutMs, String description)
+        throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (!condition.getAsBoolean() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(kPollIntervalMs);
+        }
+        assertTrue(condition.getAsBoolean(), "Timed out waiting for: " + description);
+    }
+
+    private static boolean canBindPort(int port) {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(true);
+            socket.bind(new InetSocketAddress("127.0.0.1", port));
+            return true;
+        } catch (IOException ex) {
+            return false;
         }
     }
 

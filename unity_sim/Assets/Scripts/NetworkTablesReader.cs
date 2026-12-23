@@ -24,12 +24,12 @@ namespace FrcSim
         public float maxDriveSpeedMetersPerSec = 4.8f;
         public float maxTurnRateRadPerSec = 5.5f;
 
-        private Nt4WebSocketClient m_client;
-        private double m_resetCounter = 0.0;
+        private INt4Client m_client;
         private bool m_fieldRelative = true;
         private bool m_wasSendingDrive = false;
         private DriveMode m_driveMode = DriveMode.SwerveField;
         private SpeedProfile m_speedProfile = SpeedProfile.Standard;
+        private readonly MonotonicSequenceCounter m_resetSeq = new MonotonicSequenceCounter();
         private readonly MonotonicSequenceCounter m_matchCommandSeq = new MonotonicSequenceCounter();
         private readonly MonotonicSequenceCounter m_scoringCommandSeq = new MonotonicSequenceCounter();
 
@@ -72,7 +72,12 @@ namespace FrcSim
 
             if (m_client.TryGetFrame(Nt4Topics.RobotDriveMode, out var driveModeFrame))
             {
-                m_driveMode = DriveModeUtil.ParseNtString(driveModeFrame.AsString(), m_driveMode);
+                DriveMode remoteDriveMode = DriveModeUtil.ParseNtString(driveModeFrame.AsString(), m_driveMode);
+                if (remoteDriveMode != m_driveMode)
+                {
+                    m_driveMode = remoteDriveMode;
+                    ZeroInactiveDriveModeTopics(m_driveMode);
+                }
                 if (m_driveMode == DriveMode.SwerveField) m_fieldRelative = true;
                 else if (m_driveMode == DriveMode.SwerveRobot) m_fieldRelative = false;
             }
@@ -90,9 +95,8 @@ namespace FrcSim
             if (Input.GetKeyDown(KeyCode.F))
             {
                 m_fieldRelative = !m_fieldRelative;
-                m_driveMode = m_fieldRelative ? DriveMode.SwerveField : DriveMode.SwerveRobot;
-                m_client.PublishBool(Nt4Topics.InputFieldRelative, m_fieldRelative);
-                m_client.PublishString(Nt4Topics.ControlDriveMode, DriveModeUtil.ToNtString(m_driveMode));
+                DriveMode nextMode = m_fieldRelative ? DriveMode.SwerveField : DriveMode.SwerveRobot;
+                PublishDriveMode(nextMode);
             }
 
             if (Input.GetKeyDown(KeyCode.Backspace))
@@ -100,7 +104,7 @@ namespace FrcSim
                 PublishReset();
             }
 
-            float precisionScale = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ? 0.4f : 1.0f;
+            float precisionScale = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift) ? 0.35f : 1.0f;
 
             if (m_driveMode == DriveMode.Tank)
             {
@@ -138,14 +142,15 @@ namespace FrcSim
             float maxLinear = (float)spec.MaxLinearSpeedMps;
             float maxAngular = (float)spec.MaxAngularSpeedRadPerSec;
 
-            float fwd = (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow) ? 1f : 0f)
-                      - (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow) ? 1f : 0f);
-            float strafe = (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow) ? 1f : 0f)
-                         - (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow) ? 1f : 0f);
-            float omega = (Input.GetKey(KeyCode.Q) ? 1f : 0f)
-                        - (Input.GetKey(KeyCode.E) ? 1f : 0f);
+            double rawFwd = (Input.GetKey(KeyCode.W) || Input.GetKey(KeyCode.UpArrow) ? 1.0 : 0.0)
+                          - (Input.GetKey(KeyCode.S) || Input.GetKey(KeyCode.DownArrow) ? 1.0 : 0.0);
+            double rawStrafe = (Input.GetKey(KeyCode.A) || Input.GetKey(KeyCode.LeftArrow) ? 1.0 : 0.0)
+                             - (Input.GetKey(KeyCode.D) || Input.GetKey(KeyCode.RightArrow) ? 1.0 : 0.0);
+            var (fwd, strafe) = DriveModeUtil.NormalizeSwerveTranslation(rawFwd, rawStrafe);
+            double omega = (Input.GetKey(KeyCode.Q) ? 1.0 : 0.0)
+                         - (Input.GetKey(KeyCode.E) ? 1.0 : 0.0);
 
-            bool hasSwerveInput = Mathf.Abs(fwd) > 0.001f || Mathf.Abs(strafe) > 0.001f || Mathf.Abs(omega) > 0.001f;
+            bool hasSwerveInput = Math.Abs(fwd) > 0.001 || Math.Abs(strafe) > 0.001 || Math.Abs(omega) > 0.001;
 
             if (hasSwerveInput || m_wasSendingDrive)
             {
@@ -241,24 +246,27 @@ namespace FrcSim
         public void PublishDriveInput(double vx, double vy, double omega, bool fieldRelative)
         {
             if (m_client == null) return;
-            m_client.PublishDouble(Nt4Topics.InputVx, vx);
-            m_client.PublishDouble(Nt4Topics.InputVy, vy);
-            m_client.PublishDouble(Nt4Topics.InputOmega, omega);
-            m_client.PublishBool(Nt4Topics.InputFieldRelative, fieldRelative);
+            m_client.PublishBatch(
+                Nt4PublishItem.Double(Nt4Topics.InputVx, vx),
+                Nt4PublishItem.Double(Nt4Topics.InputVy, vy),
+                Nt4PublishItem.Double(Nt4Topics.InputOmega, omega),
+                Nt4PublishItem.Bool(Nt4Topics.InputFieldRelative, fieldRelative));
         }
 
         public void PublishTankInput(double leftTrack, double rightTrack)
         {
             if (m_client == null) return;
-            m_client.PublishDouble(Nt4Topics.InputLeftTrack, leftTrack);
-            m_client.PublishDouble(Nt4Topics.InputRightTrack, rightTrack);
+            m_client.PublishBatch(
+                Nt4PublishItem.Double(Nt4Topics.InputLeftTrack, leftTrack),
+                Nt4PublishItem.Double(Nt4Topics.InputRightTrack, rightTrack));
         }
 
         public void PublishArcadeInput(double throttle, double turn)
         {
             if (m_client == null) return;
-            m_client.PublishDouble(Nt4Topics.InputThrottle, throttle);
-            m_client.PublishDouble(Nt4Topics.InputTurn, turn);
+            m_client.PublishBatch(
+                Nt4PublishItem.Double(Nt4Topics.InputThrottle, throttle),
+                Nt4PublishItem.Double(Nt4Topics.InputTurn, turn));
         }
 
         public void PublishDriveMode(DriveMode mode)
@@ -268,16 +276,61 @@ namespace FrcSim
 
         public void PublishDriveMode(string driveMode)
         {
+            DriveMode previous = m_driveMode;
             DriveMode parsed = DriveModeUtil.ParseNtString(driveMode, m_driveMode);
             m_driveMode = parsed;
             if (parsed == DriveMode.SwerveField) m_fieldRelative = true;
             else if (parsed == DriveMode.SwerveRobot) m_fieldRelative = false;
 
             if (m_client == null) return;
-            m_client.PublishString(Nt4Topics.ControlDriveMode, DriveModeUtil.ToNtString(parsed));
+
+            if (parsed != previous)
+            {
+                ZeroInactiveDriveModeTopics(parsed);
+            }
+
             if (parsed == DriveMode.SwerveField || parsed == DriveMode.SwerveRobot)
             {
-                m_client.PublishBool(Nt4Topics.InputFieldRelative, m_fieldRelative);
+                m_client.PublishBatch(
+                    Nt4PublishItem.Bool(Nt4Topics.InputFieldRelative, m_fieldRelative),
+                    Nt4PublishItem.String(Nt4Topics.ControlDriveMode, DriveModeUtil.ToNtString(parsed)));
+            }
+            else
+            {
+                m_client.PublishString(Nt4Topics.ControlDriveMode, DriveModeUtil.ToNtString(parsed));
+            }
+        }
+
+        private void ZeroInactiveDriveModeTopics(DriveMode activeMode)
+        {
+            m_wasSendingDrive = false;
+            if (m_client == null) return;
+
+            if (activeMode == DriveMode.Tank)
+            {
+                m_client.PublishBatch(
+                    Nt4PublishItem.Double(Nt4Topics.InputVx, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputVy, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputOmega, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputThrottle, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputTurn, 0.0));
+            }
+            else if (activeMode == DriveMode.Arcade)
+            {
+                m_client.PublishBatch(
+                    Nt4PublishItem.Double(Nt4Topics.InputVx, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputVy, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputOmega, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputLeftTrack, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputRightTrack, 0.0));
+            }
+            else
+            {
+                m_client.PublishBatch(
+                    Nt4PublishItem.Double(Nt4Topics.InputLeftTrack, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputRightTrack, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputThrottle, 0.0),
+                    Nt4PublishItem.Double(Nt4Topics.InputTurn, 0.0));
             }
         }
 
@@ -305,8 +358,9 @@ namespace FrcSim
         {
             double seq = m_matchCommandSeq.Next();
             if (m_client == null || string.IsNullOrWhiteSpace(command)) return seq;
-            m_client.PublishString(Nt4Topics.MatchCommand, command.Trim());
-            m_client.PublishDouble(Nt4Topics.MatchCommandSeq, seq);
+            m_client.PublishBatch(
+                Nt4PublishItem.String(Nt4Topics.MatchCommand, command.Trim()),
+                Nt4PublishItem.Double(Nt4Topics.MatchCommandSeq, seq));
             return seq;
         }
 
@@ -314,19 +368,21 @@ namespace FrcSim
         {
             double seq = m_scoringCommandSeq.Next();
             if (m_client == null || string.IsNullOrWhiteSpace(command)) return seq;
-            m_client.PublishString(Nt4Topics.ScoringCommand, command.Trim());
-            m_client.PublishDouble(Nt4Topics.ScoringCommandSeq, seq);
+            m_client.PublishBatch(
+                Nt4PublishItem.String(Nt4Topics.ScoringCommand, command.Trim()),
+                Nt4PublishItem.Double(Nt4Topics.ScoringCommandSeq, seq));
             return seq;
         }
 
         public void PublishReset(double resetX = 2.0, double resetY = 4.115, double resetHeadingDeg = 0.0)
         {
             if (m_client == null) return;
-            m_resetCounter += 1.0;
-            m_client.PublishDouble(Nt4Topics.ControlResetX, resetX);
-            m_client.PublishDouble(Nt4Topics.ControlResetY, resetY);
-            m_client.PublishDouble(Nt4Topics.ControlResetHeading, resetHeadingDeg);
-            m_client.PublishDouble(Nt4Topics.ControlReset, m_resetCounter);
+            double resetSeq = m_resetSeq.Next();
+            m_client.PublishBatch(
+                Nt4PublishItem.Double(Nt4Topics.ControlResetX, resetX),
+                Nt4PublishItem.Double(Nt4Topics.ControlResetY, resetY),
+                Nt4PublishItem.Double(Nt4Topics.ControlResetHeading, resetHeadingDeg),
+                Nt4PublishItem.Double(Nt4Topics.ControlReset, resetSeq));
         }
 
         public void PublishMode(string mode)
@@ -343,10 +399,11 @@ namespace FrcSim
             {
                 m_driveMode = fieldRelative ? DriveMode.SwerveField : DriveMode.SwerveRobot;
             }
-            if (m_client != null && m_client.IsConnected)
+            if (m_client != null)
             {
-                m_client.PublishBool(Nt4Topics.InputFieldRelative, m_fieldRelative);
-                m_client.PublishString(Nt4Topics.ControlDriveMode, DriveModeUtil.ToNtString(m_driveMode));
+                m_client.PublishBatch(
+                    Nt4PublishItem.Bool(Nt4Topics.InputFieldRelative, m_fieldRelative),
+                    Nt4PublishItem.String(Nt4Topics.ControlDriveMode, DriveModeUtil.ToNtString(m_driveMode)));
             }
         }
     }

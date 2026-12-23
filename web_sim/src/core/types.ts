@@ -130,6 +130,29 @@ export interface GamePieceSnapshot {
   displacementFromSpawn: number;
 }
 
+export interface GamepadCalibration {
+  deadband: number;
+  expo: number;
+  invertX: boolean;
+  invertY: boolean;
+  invertRot: boolean;
+}
+
+export interface GhostPose {
+  x: number;
+  y: number;
+  headingDeg: number;
+}
+
+export interface GhostStateSnapshot {
+  active: boolean;
+  scenarioId: string | null;
+  bestTimeSec: number | null;
+  sampleCount: number;
+  recordingSamples: number;
+  currentPose: GhostPose | null;
+}
+
 export interface SimStateSnapshot {
   connection: {
     connected: boolean;
@@ -154,6 +177,8 @@ export interface SimStateSnapshot {
     threeY: number;
     threeZ: number;
     threeYawRad: number;
+    /** Actual linear speed in m/s (reflects physics wall-blocking in Physics mode) */
+    speedMps: number;
   };
   cad: {
     loaded: boolean;
@@ -164,4 +189,5 @@ export interface SimStateSnapshot {
   gamePieces: GamePieceSnapshot[];
   training: TrainingStateSnapshot;
   match: MatchStateSnapshot;
+  ghost: GhostStateSnapshot;
 }

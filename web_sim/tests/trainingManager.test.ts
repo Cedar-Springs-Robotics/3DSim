@@ -407,6 +407,29 @@ describe('TrainingManager — All 6 Progressive FRC Driver Training Scenarios', 
     expect(evaluateMedal(40.0, thresholds)).toBe('bronze');
     expect(evaluateMedal(40.01, thresholds)).toBe('none');
   });
+
+  it('sanitizes stored personal bests: rejects <=0, non-finite, unknown IDs, and prototype-pollution keys', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(
+      'frc_web_sim_training_pbs_v1',
+      JSON.stringify({
+        figure8: { bestTimeSec: 14.5, medal: 'gold' },
+        'box-dock': { bestTimeSec: -5.0, medal: 'gold' },
+        'field-rel-spin': { bestTimeSec: 0, medal: 'gold' },
+        'cycle-rush': { bestTimeSec: 999999, medal: 'bronze' },
+        unknownDrill: { bestTimeSec: 10.0, medal: 'gold' },
+        ['__proto__']: { bestTimeSec: 1.0, medal: 'gold' },
+        constructor: { bestTimeSec: 1.0, medal: 'gold' },
+        prototype: { bestTimeSec: 1.0, medal: 'gold' },
+      }),
+    );
+
+    const mgr = new TrainingManager(storage);
+    const pbs = mgr.getState().personalBests;
+    expect(Object.keys(pbs)).toEqual(['figure8']);
+    expect(pbs.figure8?.bestTimeSec).toBe(14.5);
+    expect(({} as Record<string, unknown>).bestTimeSec).toBeUndefined();
+  });
 });
 
 describe('PhysicsWorld — Scenario Props Integration (Cycle Rush & Kinematic Defenders)', () => {

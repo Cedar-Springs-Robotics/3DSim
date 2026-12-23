@@ -40,13 +40,14 @@ public class SwerveSim {
         for (int i = 0; i < kModuleCount; i++) {
             m_modules[i] = new SwerveModuleSim();
         }
-        m_pose = initialPose;
-        m_gyroAngle = initialPose.getRotation();
+        Pose2d safeInitialPose = sanitizePose(initialPose);
+        m_pose = safeInitialPose;
+        m_gyroAngle = safeInitialPose.getRotation();
         m_odometry = new SwerveDriveOdometry(
             m_kinematics,
             m_gyroAngle,
             getModulePositions(),
-            initialPose
+            safeInitialPose
         );
     }
 
@@ -100,15 +101,23 @@ public class SwerveSim {
         boolean fieldRelative,
         double dt
     ) {
-        double linearMag = Math.hypot(vx, vy);
-        double clampedVx = vx;
-        double clampedVy = vy;
+        if (!Double.isFinite(dt) || dt <= 0.0) {
+            return getModuleStates();
+        }
+
+        double safeVx = sanitizeFinite(vx, 0.0);
+        double safeVy = sanitizeFinite(vy, 0.0);
+        double safeOmega = sanitizeFinite(omega, 0.0);
+
+        double linearMag = Math.hypot(safeVx, safeVy);
+        double clampedVx = safeVx;
+        double clampedVy = safeVy;
         if (linearMag > m_maxLinearSpeedMetersPerSec && linearMag > 1e-9) {
             double scale = m_maxLinearSpeedMetersPerSec / linearMag;
-            clampedVx = vx * scale;
-            clampedVy = vy * scale;
+            clampedVx = safeVx * scale;
+            clampedVy = safeVy * scale;
         }
-        double clampedOmega = MathUtil.clamp(omega, -m_maxAngularSpeedRadPerSec, m_maxAngularSpeedRadPerSec);
+        double clampedOmega = MathUtil.clamp(safeOmega, -m_maxAngularSpeedRadPerSec, m_maxAngularSpeedRadPerSec);
 
         ChassisSpeeds commandedSpeeds = fieldRelative
             ? ChassisSpeeds.fromFieldRelativeSpeeds(clampedVx, clampedVy, clampedOmega, m_pose.getRotation())
@@ -134,8 +143,12 @@ public class SwerveSim {
      * @return actual module states after dynamics
      */
     public SwerveModuleState[] driveArcade(double throttle, double turn, double dt) {
-        double clampedThrottle = MathUtil.clamp(throttle, -1.0, 1.0);
-        double clampedTurn = MathUtil.clamp(turn, -1.0, 1.0);
+        if (!Double.isFinite(dt) || dt <= 0.0) {
+            return getModuleStates();
+        }
+
+        double clampedThrottle = MathUtil.clamp(sanitizeFinite(throttle, 0.0), -1.0, 1.0);
+        double clampedTurn = MathUtil.clamp(sanitizeFinite(turn, 0.0), -1.0, 1.0);
 
         double shapedThrottle = Math.copySign(clampedThrottle * clampedThrottle, clampedThrottle);
         double shapedTurn = Math.copySign(clampedTurn * clampedTurn, clampedTurn);
@@ -164,37 +177,86 @@ public class SwerveSim {
      * @return actual module states after dynamics
      */
     public SwerveModuleState[] driveTank(double leftTrack, double rightTrack, double dt) {
-        double leftMps = MathUtil.clamp(leftTrack, -1.0, 1.0) * m_maxLinearSpeedMetersPerSec;
-        double rightMps = MathUtil.clamp(rightTrack, -1.0, 1.0) * m_maxLinearSpeedMetersPerSec;
+        if (!Double.isFinite(dt) || dt <= 0.0) {
+            return getModuleStates();
+        }
+
+        double leftMps = MathUtil.clamp(sanitizeFinite(leftTrack, 0.0), -1.0, 1.0) * m_maxLinearSpeedMetersPerSec;
+        double rightMps = MathUtil.clamp(sanitizeFinite(rightTrack, 0.0), -1.0, 1.0) * m_maxLinearSpeedMetersPerSec;
         return driveDifferential(leftMps, rightMps, dt);
     }
 
     /**
+     * Normalizes all 4 modules' {@code (angle, speed)} into {@code (-90 deg, +90 deg]} relative
+     * to 0 degrees so entering differential drive from optimized Swerve never reverses velocity.
+     */
+    public void normalizeModulesForDifferential() {
+        for (int i = 0; i < kModuleCount; i++) {
+            m_modules[i].normalizeForLockedAngle(0.0);
+        }
+    }
+
+    /**
      * Drives the 4-module MAXSwerve chassis as a differential drivetrain:
-     * locks all 4 steer targets to 0 degrees, sets FL = BL = leftMps and FR = BR = rightMps,
-     * and integrates pose via exact differential kinematics:
-     * {@code vx = (vL + vR) / 2}, {@code omega = (vR - vL) / trackWidth} (trackWidth = 0.70 m).
+     * normalizes modules into {@code (-90 deg, +90 deg]}, locks all 4 steer targets to 0 degrees,
+     * sets FL = BL = leftMps and FR = BR = rightMps (capping differential angular rate cleanly to
+     * {@code m_maxAngularSpeedRadPerSec}), projects wheel speeds by {@code cos(angle)} while slewing,
+     * and integrates pose via exact differential kinematics.
      */
     public SwerveModuleState[] driveDifferential(double leftMps, double rightMps, double dt) {
-        double clampedLeft = MathUtil.clamp(leftMps, -m_maxLinearSpeedMetersPerSec, m_maxLinearSpeedMetersPerSec);
-        double clampedRight = MathUtil.clamp(rightMps, -m_maxLinearSpeedMetersPerSec, m_maxLinearSpeedMetersPerSec);
+        if (!Double.isFinite(dt) || dt <= 0.0) {
+            return getModuleStates();
+        }
+
+        double clampedLeft = MathUtil.clamp(
+            sanitizeFinite(leftMps, 0.0),
+            -m_maxLinearSpeedMetersPerSec,
+            m_maxLinearSpeedMetersPerSec
+        );
+        double clampedRight = MathUtil.clamp(
+            sanitizeFinite(rightMps, 0.0),
+            -m_maxLinearSpeedMetersPerSec,
+            m_maxLinearSpeedMetersPerSec
+        );
+
+        // Cap differential spin angular rate cleanly to the active profile's max omega
+        double avgSpeed = 0.5 * (clampedLeft + clampedRight);
+        double halfDiff = 0.5 * (clampedRight - clampedLeft);
+        double maxHalfDiff = 0.5 * m_maxAngularSpeedRadPerSec * Constants.Swerve.kTrackWidthMeters;
+        double cappedHalfDiff = MathUtil.clamp(halfDiff, -maxHalfDiff, maxHalfDiff);
+        double targetLeft = MathUtil.clamp(
+            avgSpeed - cappedHalfDiff,
+            -m_maxLinearSpeedMetersPerSec,
+            m_maxLinearSpeedMetersPerSec
+        );
+        double targetRight = MathUtil.clamp(
+            avgSpeed + cappedHalfDiff,
+            -m_maxLinearSpeedMetersPerSec,
+            m_maxLinearSpeedMetersPerSec
+        );
 
         // Module order: 0=FL, 1=FR, 2=BL, 3=BR
         SwerveModuleState[] actualStates = new SwerveModuleState[kModuleCount];
-        actualStates[0] = m_modules[0].updateLockedAngle(clampedLeft, 0.0, dt);
-        actualStates[1] = m_modules[1].updateLockedAngle(clampedRight, 0.0, dt);
-        actualStates[2] = m_modules[2].updateLockedAngle(clampedLeft, 0.0, dt);
-        actualStates[3] = m_modules[3].updateLockedAngle(clampedRight, 0.0, dt);
+        actualStates[0] = m_modules[0].updateLockedAngle(targetLeft, 0.0, dt);
+        actualStates[1] = m_modules[1].updateLockedAngle(targetRight, 0.0, dt);
+        actualStates[2] = m_modules[2].updateLockedAngle(targetLeft, 0.0, dt);
+        actualStates[3] = m_modules[3].updateLockedAngle(targetRight, 0.0, dt);
 
-        if (dt <= 0.0) {
-            return actualStates;
-        }
+        // Project wheel speeds onto robot +X via cos(angle) while modules slew to 0 deg
+        double vFL = actualStates[0].speedMetersPerSecond * actualStates[0].angle.getCos();
+        double vFR = actualStates[1].speedMetersPerSecond * actualStates[1].angle.getCos();
+        double vBL = actualStates[2].speedMetersPerSecond * actualStates[2].angle.getCos();
+        double vBR = actualStates[3].speedMetersPerSecond * actualStates[3].angle.getCos();
 
-        double actualLeft = 0.5 * (actualStates[0].speedMetersPerSecond + actualStates[2].speedMetersPerSecond);
-        double actualRight = 0.5 * (actualStates[1].speedMetersPerSecond + actualStates[3].speedMetersPerSecond);
+        double actualLeft = 0.5 * (vFL + vBL);
+        double actualRight = 0.5 * (vFR + vBR);
 
         double robotVx = 0.5 * (actualLeft + actualRight);
-        double omega = (actualRight - actualLeft) / Constants.Swerve.kTrackWidthMeters;
+        double omega = MathUtil.clamp(
+            (actualRight - actualLeft) / Constants.Swerve.kTrackWidthMeters,
+            -m_maxAngularSpeedRadPerSec,
+            m_maxAngularSpeedRadPerSec
+        );
 
         // Exact Twist2d exponential integration for differential kinematics
         m_pose = m_pose.exp(new Twist2d(robotVx * dt, 0.0, omega * dt));
@@ -227,14 +289,13 @@ public class SwerveSim {
         if (desiredStates == null || desiredStates.length != kModuleCount) {
             throw new IllegalArgumentException("Expected exactly 4 swerve module states.");
         }
+        if (!Double.isFinite(dt) || dt <= 0.0) {
+            return getModuleStates();
+        }
 
         SwerveModuleState[] actualStates = new SwerveModuleState[kModuleCount];
         for (int i = 0; i < kModuleCount; i++) {
             actualStates[i] = m_modules[i].update(desiredStates[i], dt);
-        }
-
-        if (dt <= 0.0) {
-            return actualStates;
         }
 
         // Convert actual module states to chassis speeds
@@ -294,14 +355,31 @@ public class SwerveSim {
      * Resets robot pose, simulated gyro, velocities, and all 4 swerve modules.
      */
     public void resetPose(Pose2d pose) {
+        Pose2d safePose = sanitizePose(pose);
         for (int i = 0; i < kModuleCount; i++) {
             m_modules[i].reset();
         }
-        m_pose = pose;
-        m_gyroAngle = pose.getRotation();
+        m_pose = safePose;
+        m_gyroAngle = safePose.getRotation();
         m_fieldVxMetersPerSec = 0.0;
         m_fieldVyMetersPerSec = 0.0;
         m_omegaRadPerSec = 0.0;
-        m_odometry.resetPosition(m_gyroAngle, getModulePositions(), pose);
+        m_odometry.resetPosition(m_gyroAngle, getModulePositions(), safePose);
+    }
+
+    private static double sanitizeFinite(double value, double fallback) {
+        return Double.isFinite(value) ? value : fallback;
+    }
+
+    private static Pose2d sanitizePose(Pose2d pose) {
+        if (pose == null) {
+            return Constants.Field.kDefaultStartPose;
+        }
+        double x = sanitizeFinite(pose.getX(), Constants.Field.kDefaultStartX);
+        double y = sanitizeFinite(pose.getY(), Constants.Field.kDefaultStartY);
+        double headingRad = (pose.getRotation() != null && Double.isFinite(pose.getRotation().getRadians()))
+            ? pose.getRotation().getRadians()
+            : Math.toRadians(Constants.Field.kDefaultStartHeadingDeg);
+        return new Pose2d(x, y, Rotation2d.fromRadians(headingRad));
     }
 }

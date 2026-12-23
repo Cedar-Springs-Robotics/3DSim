@@ -1,4 +1,5 @@
 import { CAMERA_PRESETS, DRIVE_MODE_LABELS } from '../core/constants';
+import type { CustomAutonWaypoint } from '../core/customAuton';
 import type { ModalOverlayState } from '../core/inputManager';
 import { validateNt4Url } from '../core/nt4Client';
 import type {
@@ -7,6 +8,8 @@ import type {
   CadScalePreset,
   CameraId,
   DriveMode,
+  GamepadCalibration,
+  GhostStateSnapshot,
   MatchStateSnapshot,
   SimStateSnapshot,
   SpeedProfile,
@@ -19,8 +22,44 @@ import {
   type ScenarioId,
 } from '../training/scenarios';
 import type { TrainingStateSnapshot } from '../training/trainingManager';
+import { AutonBuilderModal } from './autonBuilder';
+import { isKeyboardFocused, trapFocusInContainer } from './focusTrap';
+import { GamepadCalibrationModal } from './gamepadModal';
+import { FieldMiniMap } from './minimap';
+import { TouchControlsOverlay } from './touchControls';
 
 type TrainingFilter = 'all' | Lowercase<DifficultyTier>;
+
+const ONBOARDING_STORAGE_KEY = 'frc_sim_onboarding_dismissed';
+
+function isDriveMode(v: string | undefined): v is DriveMode {
+  return v === 'swerve-field' || v === 'swerve-robot' || v === 'arcade' || v === 'tank';
+}
+
+function isSpeedProfile(v: string | undefined): v is SpeedProfile {
+  return v === 'rookie' || v === 'standard' || v === 'turbo';
+}
+
+function isAutonId(v: string | undefined): v is AutonId {
+  return (
+    v === 'mobility' ||
+    v === 'one-piece-score' ||
+    v === 'two-piece-center' ||
+    v === 'amp-side-auto'
+  );
+}
+
+function isCadScalePreset(v: string | undefined): v is CadScalePreset {
+  return v === 'meters' || v === 'millimeters' || v === 'inches';
+}
+
+function isCadRotationPreset(v: string | undefined): v is CadRotationPreset {
+  return v === 'y-up' || v === 'z-up' || v === 'yaw-90';
+}
+
+function isTrainingFilter(v: string | undefined): v is TrainingFilter {
+  return v === 'all' || v === 'beginner' || v === 'intermediate' || v === 'advanced';
+}
 
 const CAMERA_ORDER: CameraId[] = [
   'red-left',
@@ -87,6 +126,7 @@ export class HudController {
   private trainingPillTitleEl!: HTMLElement;
   private trainingPillTimerEl!: HTMLElement;
   private trainingPillPenaltyEl!: HTMLElement;
+  private trainingGhostChipEl!: HTMLElement;
   private trainingPillProgressEl!: HTMLElement;
   private trainingMeterWrapEl!: HTMLElement;
   private trainingMeterLabelEl!: HTMLElement;
@@ -150,6 +190,15 @@ export class HudController {
   private matchAutonSelectEl!: HTMLSelectElement;
   private driveModeSegBtns: HTMLButtonElement[] = [];
   private speedProfileSegBtns: HTMLButtonElement[] = [];
+
+  // 5-Feature UI controllers & Onboarding card
+  private miniMap!: FieldMiniMap;
+  private miniMapToggleBtnEl!: HTMLButtonElement;
+  private touchControls!: TouchControlsOverlay;
+  private touchToggleBtnEl!: HTMLButtonElement;
+  private gamepadModal!: GamepadCalibrationModal;
+  private autonBuilderModal!: AutonBuilderModal;
+  private onboardingCardEl!: HTMLElement;
 
   constructor(engine: SimEngine) {
     this.engine = engine;
@@ -228,6 +277,7 @@ export class HudController {
     this.trainingPillTitleEl = document.getElementById('training-pill-title')!;
     this.trainingPillTimerEl = document.getElementById('training-pill-timer')!;
     this.trainingPillPenaltyEl = document.getElementById('training-pill-penalty')!;
+    this.trainingGhostChipEl = document.getElementById('training-ghost-chip')!;
     this.trainingPillProgressEl = document.getElementById('training-pill-progress')!;
     this.trainingMeterWrapEl = document.getElementById('training-meter-wrap')!;
     this.trainingMeterLabelEl = document.getElementById('training-meter-label')!;
@@ -281,6 +331,59 @@ export class HudController {
       document.querySelectorAll<HTMLButtonElement>('#speed-profile-group [data-speed-profile]'),
     );
 
+    // Feature 2: 2D Field Radar Mini-Map
+    this.miniMapToggleBtnEl = document.getElementById('btn-minimap-toggle') as HTMLButtonElement;
+    this.miniMap = new FieldMiniMap(
+      document.getElementById('minimap-card')!,
+      document.getElementById('minimap-canvas') as HTMLCanvasElement,
+    );
+    this.miniMapToggleBtnEl.classList.toggle('active-blue', this.miniMap.isVisible());
+
+    // Feature 1: Mobile/Tablet Virtual Touch Controls
+    this.touchToggleBtnEl = document.getElementById('btn-touch-toggle') as HTMLButtonElement;
+    this.touchControls = new TouchControlsOverlay(
+      document.getElementById('touch-controls-overlay')!,
+      {
+        onStickChange: (lx, ly, rx, ry) => this.engine.input.setTouchInput(lx, ly, rx, ry),
+        onPrecisionChange: (active) => this.engine.input.setTouchPrecision(active),
+        onIntake: () => this.engine.triggerIntake(),
+        onShootSpeaker: () => this.engine.triggerShootSpeaker(),
+        onScoreAmp: () => this.engine.triggerScoreAmp(),
+      },
+    );
+    this.touchToggleBtnEl.classList.toggle('active-blue', this.touchControls.isVisible());
+
+    // Feature 4: Gamepad Visualizer & Live Calibration Modal
+    this.gamepadModal = new GamepadCalibrationModal(
+      document.getElementById('gamepad-modal-backdrop')!,
+      {
+        getCalibration: () => this.engine.input.getGamepadCalibration(),
+        setCalibration: (partial) => this.engine.input.setGamepadCalibration(partial),
+        resetCalibration: () => this.engine.input.resetGamepadCalibration(),
+        onOpenChange: (open) => {
+          if (open) this.engine.input.clearPressedKeys();
+        },
+      },
+    );
+
+    // Feature 5: Custom Autonomous Path Builder Modal
+    this.autonBuilderModal = new AutonBuilderModal(
+      document.getElementById('auton-builder-backdrop')!,
+      {
+        onRunCustomAuton: (waypoints, preload) => {
+          this.engine.runCustomAuton(waypoints, preload);
+          this.showScoreToast(`CUSTOM AUTO (${waypoints.length} WP)`);
+        },
+        onOpenChange: (open) => {
+          if (open) this.engine.input.clearPressedKeys();
+        },
+      },
+    );
+
+    // First-Time Onboarding Quick-Start Card
+    this.onboardingCardEl = document.getElementById('onboarding-card')!;
+    this.initOnboardingVisibility();
+
     // On mobile viewports (<= 768px), start with telemetry & CAD collapsed so the 3D field stays visible
     if (this.isCompactViewport()) {
       this.setTelemetryCollapsed(true);
@@ -288,8 +391,79 @@ export class HudController {
     }
   }
 
+  private initOnboardingVisibility(): void {
+    let dismissed = false;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        dismissed = localStorage.getItem(ONBOARDING_STORAGE_KEY) === '1';
+      }
+    } catch {
+      dismissed = true;
+    }
+    this.onboardingCardEl.classList.toggle('hidden', dismissed);
+  }
+
+  public dismissOnboarding(): void {
+    this.onboardingCardEl.classList.add('hidden');
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  public toggleOnboarding(): void {
+    const isHidden = this.onboardingCardEl.classList.contains('hidden');
+    this.onboardingCardEl.classList.toggle('hidden', !isHidden);
+  }
+
+  public setMiniMapVisible(visible: boolean): void {
+    this.miniMap.setVisible(visible);
+    this.miniMapToggleBtnEl.classList.toggle('active-blue', visible);
+  }
+
+  public toggleMiniMap(): void {
+    const next = this.miniMap.toggle();
+    this.miniMapToggleBtnEl.classList.toggle('active-blue', next);
+  }
+
+  public setTouchControlsVisible(visible: boolean): void {
+    this.touchControls.setVisible(visible);
+    this.touchToggleBtnEl.classList.toggle('active-blue', visible);
+  }
+
+  public setTouchInputPreview(lx: number, ly: number, rx: number, ry: number): void {
+    this.touchControls.setProgrammaticPreview(lx, ly, rx, ry);
+  }
+
+  public setGamepadCalibration(cal: Partial<GamepadCalibration>): GamepadCalibration {
+    const updated = this.engine.input.setGamepadCalibration(cal);
+    this.gamepadModal.syncControlsFromCalibration(updated);
+    return updated;
+  }
+
+  public openGamepadModal(open: boolean): void {
+    this.gamepadModal.setOpen(open);
+  }
+
+  public openAutonBuilder(open: boolean): void {
+    this.autonBuilderModal.setOpen(open);
+  }
+
+  public syncAutonBuilderWaypoints(
+    waypoints: ReadonlyArray<CustomAutonWaypoint>,
+    preload?: boolean,
+  ): void {
+    this.autonBuilderModal.setWaypoints(waypoints, preload);
+  }
+
   public dispose(): void {
     this.listenerAbort.abort();
+    this.touchControls.dispose();
+    this.gamepadModal.dispose();
+    this.autonBuilderModal.dispose();
     if (this.ntConnectTimer !== null) {
       clearTimeout(this.ntConnectTimer);
       this.ntConnectTimer = null;
@@ -302,6 +476,8 @@ export class HudController {
 
   public getModalState(): ModalOverlayState {
     if (this.pendingConfirmAction !== null) return 'confirm';
+    if (this.gamepadModal?.isOpen()) return 'gamepad';
+    if (this.autonBuilderModal?.isOpen()) return 'auton';
     if (this.trainingDrawerOpen) return 'training';
     return 'none';
   }
@@ -315,37 +491,6 @@ export class HudController {
       typeof window !== 'undefined' &&
       (window.innerWidth <= 1366 || window.innerHeight <= 780)
     );
-  }
-
-  private isKeyboardFocused(el: HTMLElement | null): boolean {
-    if (!el) return false;
-    try {
-      return el.matches(':focus-visible');
-    } catch {
-      return false;
-    }
-  }
-
-  private trapFocusInContainer(container: HTMLElement, e: KeyboardEvent): void {
-    if (e.key !== 'Tab') return;
-    const focusables = Array.from(
-      container.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
-      ),
-    ).filter((el) => el.offsetParent !== null && !el.classList.contains('hidden'));
-    if (focusables.length === 0) return;
-    const first = focusables[0];
-    const last = focusables[focusables.length - 1];
-    const active = document.activeElement;
-    if (e.shiftKey) {
-      if (active === first || !container.contains(active)) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else if (active === last || !container.contains(active)) {
-      e.preventDefault();
-      first.focus();
-    }
   }
 
   private setCadCollapsed(collapsed: boolean): void {
@@ -385,7 +530,7 @@ export class HudController {
   ): void {
     const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.lastFocusedBeforeModal = activeEl;
-    this.restoreFocusOnConfirmClose = this.isKeyboardFocused(activeEl);
+    this.restoreFocusOnConfirmClose = isKeyboardFocused(activeEl);
     this.engine.input.clearPressedKeys();
     this.confirmTitleEl.textContent = title;
     this.confirmMessageEl.textContent = message;
@@ -461,7 +606,7 @@ export class HudController {
       'keydown',
       (e) => {
         if (this.pendingConfirmAction) {
-          this.trapFocusInContainer(this.confirmBackdropEl, e);
+          trapFocusInContainer(this.confirmBackdropEl, e);
         }
       },
       { signal },
@@ -548,6 +693,45 @@ export class HudController {
     // Alliance bumper color toggle
     this.allianceBtnEl.addEventListener('click', () => this.engine.toggleAlliance(), { signal });
 
+    // Mini-Map toggle & close
+    this.miniMapToggleBtnEl.addEventListener('click', () => this.toggleMiniMap(), { signal });
+    document.getElementById('btn-minimap-close')?.addEventListener(
+      'click',
+      () => this.setMiniMapVisible(false),
+      { signal },
+    );
+
+    // Virtual Touch Pad toggle
+    this.touchToggleBtnEl.addEventListener(
+      'click',
+      () => this.setTouchControlsVisible(!this.touchControls.isVisible()),
+      { signal },
+    );
+
+    // Onboarding Quick-Start dismiss & help toggle
+    document.getElementById('btn-onboarding-dismiss')?.addEventListener(
+      'click',
+      () => this.dismissOnboarding(),
+      { signal },
+    );
+    document.getElementById('btn-onboarding-help')?.addEventListener(
+      'click',
+      () => this.toggleOnboarding(),
+      { signal },
+    );
+
+    // Gamepad Calibration & Custom Auto Builder launchers inside Match Panel
+    document.getElementById('btn-open-gamepad')?.addEventListener(
+      'click',
+      () => this.openGamepadModal(true),
+      { signal },
+    );
+    document.getElementById('btn-open-auton-builder')?.addEventListener(
+      'click',
+      () => this.openAutonBuilder(true),
+      { signal },
+    );
+
     // Reset robot & field game pieces (confirm if active match/score would be affected)
     document.getElementById('btn-reset')!.addEventListener(
       'click',
@@ -603,7 +787,7 @@ export class HudController {
       'keydown',
       (e) => {
         if (this.trainingDrawerOpen && !this.pendingConfirmAction) {
-          this.trapFocusInContainer(this.trainingDrawerBackdropEl, e);
+          trapFocusInContainer(this.trainingDrawerBackdropEl, e);
         }
       },
       { signal },
@@ -620,8 +804,8 @@ export class HudController {
       btn.addEventListener(
         'click',
         () => {
-          const next = (btn.dataset.filter as TrainingFilter | undefined) ?? 'all';
-          this.trainingFilter = next;
+          const raw = btn.dataset.filter;
+          this.trainingFilter = isTrainingFilter(raw) ? raw : 'all';
           for (const b of this.trainingFilterBtns) {
             b.classList.toggle('active', b === btn);
           }
@@ -650,6 +834,7 @@ export class HudController {
           'Clear All PBs',
           () => {
             this.engine.training.clearPersonalBests();
+            this.engine.ghostRecorder.clearAll();
             this.renderTrainingDrawer(this.engine.getScenarioState(), true);
             this.showScoreToast('PERSONAL BESTS CLEARED');
           },
@@ -731,8 +916,8 @@ export class HudController {
       btn.addEventListener(
         'click',
         () => {
-          const mode = btn.dataset.driveMode as DriveMode | undefined;
-          if (mode) this.engine.setDriveMode(mode);
+          const mode = btn.dataset.driveMode;
+          if (isDriveMode(mode)) this.engine.setDriveMode(mode);
         },
         { signal },
       );
@@ -741,8 +926,8 @@ export class HudController {
       btn.addEventListener(
         'click',
         () => {
-          const profile = btn.dataset.speedProfile as SpeedProfile | undefined;
-          if (profile) this.engine.setSpeedProfile(profile);
+          const profile = btn.dataset.speedProfile;
+          if (isSpeedProfile(profile)) this.engine.setSpeedProfile(profile);
         },
         { signal },
       );
@@ -751,7 +936,8 @@ export class HudController {
     this.matchAutonSelectEl.addEventListener(
       'change',
       () => {
-        this.engine.selectAuton(this.matchAutonSelectEl.value as AutonId);
+        const val = this.matchAutonSelectEl.value;
+        if (isAutonId(val)) this.engine.selectAuton(val);
       },
       { signal },
     );
@@ -835,14 +1021,16 @@ export class HudController {
     this.cadScaleSelectEl.addEventListener(
       'change',
       () => {
-        this.engine.cadLoader.setScalePreset(this.cadScaleSelectEl.value as CadScalePreset);
+        const val = this.cadScaleSelectEl.value;
+        if (isCadScalePreset(val)) this.engine.cadLoader.setScalePreset(val);
       },
       { signal },
     );
     this.cadRotSelectEl.addEventListener(
       'change',
       () => {
-        this.engine.cadLoader.setRotationPreset(this.cadRotSelectEl.value as CadRotationPreset);
+        const val = this.cadRotSelectEl.value;
+        if (isCadRotationPreset(val)) this.engine.cadLoader.setRotationPreset(val);
       },
       { signal },
     );
@@ -940,7 +1128,7 @@ export class HudController {
     if (open && !wasOpen) {
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       this.lastFocusedBeforeDrawer = activeEl;
-      this.restoreFocusOnDrawerClose = this.isKeyboardFocused(activeEl);
+      this.restoreFocusOnDrawerClose = isKeyboardFocused(activeEl);
       this.engine.input.clearPressedKeys();
       this.renderTrainingDrawer(this.engine.getScenarioState(), true);
       const closeBtn = document.getElementById('btn-training-drawer-close') as HTMLButtonElement | null;
@@ -1001,12 +1189,24 @@ export class HudController {
       this.closeConfirmDialog();
       return;
     }
+    if (this.gamepadModal.isOpen()) {
+      this.gamepadModal.setOpen(false);
+      return;
+    }
+    if (this.autonBuilderModal.isOpen()) {
+      this.autonBuilderModal.setOpen(false);
+      return;
+    }
     if (this.trainingDrawerOpen) {
       this.setTrainingDrawerOpen(false);
       return;
     }
     if (this.matchPanelOpen) {
       this.setMatchPanelOpen(false);
+      return;
+    }
+    if (!this.onboardingCardEl.classList.contains('hidden')) {
+      this.dismissOnboarding();
       return;
     }
     if (this.engine.training.getActiveId() !== 'free') {
@@ -1018,18 +1218,44 @@ export class HudController {
     if (this.lastLegendDriveMode === mode) return;
     this.lastLegendDriveMode = mode;
 
+    this.controlsHintEl.textContent = '';
+    const appendHintParts = (parts: Array<string | { kbd: string }>) => {
+      for (const part of parts) {
+        if (typeof part === 'string') {
+          this.controlsHintEl.appendChild(document.createTextNode(part));
+        } else {
+          const kbd = document.createElement('kbd');
+          kbd.textContent = part.kbd;
+          this.controlsHintEl.appendChild(kbd);
+        }
+      }
+    };
+
     if (mode === 'tank') {
-      this.controlsHintEl.innerHTML =
-        '<kbd>W</kbd>/<kbd>S</kbd> Left Track · <kbd>↑</kbd>/<kbd>↓</kbd> or <kbd>I</kbd>/<kbd>K</kbd> Right Track · ' +
-        '<kbd>Shift</kbd> Slow · <kbd>G</kbd> Mode · <kbd>Z</kbd> Intake · <kbd>X</kbd> Speaker · <kbd>C</kbd> Amp · <kbd>Space</kbd> Smart · <kbd>M</kbd> Match';
+      appendHintParts([
+        { kbd: 'W' }, '/', { kbd: 'S' }, ' Left Track · ',
+        { kbd: '↑' }, '/', { kbd: '↓' }, ' or ', { kbd: 'I' }, '/', { kbd: 'K' }, ' Right Track · ',
+        { kbd: 'Shift' }, ' Slow · ', { kbd: 'G' }, ' Mode · ', { kbd: 'N' }, ' Map · ',
+        { kbd: 'Z' }, ' Intake · ', { kbd: 'X' }, ' Speaker · ', { kbd: 'C' }, ' Amp · ',
+        { kbd: 'Space' }, ' Smart · ', { kbd: 'M' }, ' Match',
+      ]);
     } else if (mode === 'arcade') {
-      this.controlsHintEl.innerHTML =
-        '<kbd>W</kbd>/<kbd>S</kbd> Throttle · <kbd>A</kbd>/<kbd>D</kbd> Turn (0° Swerve) · ' +
-        '<kbd>Shift</kbd> Slow · <kbd>G</kbd> Mode · <kbd>Z</kbd> Intake · <kbd>X</kbd> Speaker · <kbd>C</kbd> Amp · <kbd>Space</kbd> Smart · <kbd>M</kbd> Match';
+      appendHintParts([
+        { kbd: 'W' }, '/', { kbd: 'S' }, ' Throttle · ',
+        { kbd: 'A' }, '/', { kbd: 'D' }, ' Turn (0° Swerve) · ',
+        { kbd: 'Shift' }, ' Slow · ', { kbd: 'G' }, ' Mode · ', { kbd: 'N' }, ' Map · ',
+        { kbd: 'Z' }, ' Intake · ', { kbd: 'X' }, ' Speaker · ', { kbd: 'C' }, ' Amp · ',
+        { kbd: 'Space' }, ' Smart · ', { kbd: 'M' }, ' Match',
+      ]);
     } else {
-      this.controlsHintEl.innerHTML =
-        '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive · <kbd>Q</kbd><kbd>E</kbd> Rotate · ' +
-        '<kbd>G</kbd> Mode · <kbd>Z</kbd> Intake · <kbd>X</kbd> Speaker · <kbd>C</kbd> Amp · <kbd>Space</kbd> Smart · <kbd>M</kbd> Match · <kbd>T</kbd> Drills · <kbd>1</kbd>–<kbd>6</kbd>/<kbd>R</kbd>/<kbd>0</kbd> Cams';
+      appendHintParts([
+        { kbd: 'W' }, { kbd: 'A' }, { kbd: 'S' }, { kbd: 'D' }, ' Drive · ',
+        { kbd: 'Q' }, { kbd: 'E' }, ' Rotate · ',
+        { kbd: 'G' }, ' Mode · ', { kbd: 'N' }, ' Map · ',
+        { kbd: 'Z' }, ' Intake · ', { kbd: 'X' }, ' Speaker · ', { kbd: 'C' }, ' Amp · ',
+        { kbd: 'Space' }, ' Smart · ', { kbd: 'M' }, ' Match · ', { kbd: 'T' }, ' Drills · ',
+        { kbd: '1' }, '–', { kbd: '6' }, '/', { kbd: 'R' }, '/', { kbd: '0' }, ' Cams',
+      ]);
     }
   }
 
@@ -1077,8 +1303,11 @@ export class HudController {
         match.autonStep || `${driveLabel.label} · ${match.speedProfile.toUpperCase()}`;
     }
 
-    // 5. Dynamic bottom controls legend
+    // 5. Dynamic bottom controls legend & Touch Controls mode labels
     this.renderControlsLegend(match.driveMode);
+    if (this.touchControls.getDriveMode() !== match.driveMode) {
+      this.touchControls.setDriveMode(match.driveMode);
+    }
   }
 
   private medalDisplayText(medal: MedalTier): string {
@@ -1109,7 +1338,7 @@ export class HudController {
       (def) => this.trainingFilter === 'all' || def.difficulty.toLowerCase() === this.trainingFilter,
     );
 
-    this.trainingGridEl.innerHTML = '';
+    this.trainingGridEl.textContent = '';
     this.trainingEmptyEl.classList.toggle('hidden', filtered.length > 0);
     for (const def of filtered) {
       const pb = training.personalBests[def.id];
@@ -1118,39 +1347,56 @@ export class HudController {
       card.className = `scenario-card${isActive ? ' active' : ''}`;
       card.dataset.scenarioId = def.id;
 
-      const diffClass = def.difficulty.toLowerCase();
-      const pbText = pb
+      const top = document.createElement('div');
+      top.className = 'scenario-card-top';
+      const diffBadge = document.createElement('span');
+      diffBadge.className = `diff-badge ${def.difficulty.toLowerCase()}`;
+      diffBadge.textContent = def.difficulty;
+      const skillSpan = document.createElement('span');
+      skillSpan.className = 'scenario-skill';
+      skillSpan.textContent = def.skillTag;
+      top.append(diffBadge, skillSpan);
+
+      const h3 = document.createElement('h3');
+      h3.textContent = `${def.order}. ${def.title}`;
+
+      const desc = document.createElement('p');
+      desc.textContent = def.description;
+
+      const meta = document.createElement('div');
+      meta.className = 'scenario-card-meta';
+      const medalsSpan = document.createElement('span');
+      medalsSpan.className = 'scenario-medals';
+      medalsSpan.textContent = `G ≤${def.medals.goldSec}s · S ≤${def.medals.silverSec}s · B ≤${def.medals.bronzeSec}s`;
+      const pbSpan = document.createElement('span');
+      pbSpan.className = 'scenario-pb';
+      pbSpan.textContent = pb
         ? `PB: ${pb.bestTimeSec.toFixed(2)}s · ${this.medalDisplayText(pb.medal)}`
         : 'No PB yet';
+      meta.append(medalsSpan, pbSpan);
 
-      card.innerHTML = `
-        <div class="scenario-card-top">
-          <span class="diff-badge ${diffClass}">${def.difficulty}</span>
-          <span class="scenario-skill">${def.skillTag}</span>
-        </div>
-        <h3>${def.order}. ${def.title}</h3>
-        <p>${def.description}</p>
-        <div class="scenario-card-meta">
-          <span class="scenario-medals">G ≤${def.medals.goldSec}s · S ≤${def.medals.silverSec}s · B ≤${def.medals.bronzeSec}s</span>
-          <span class="scenario-pb">${pbText}</span>
-        </div>
-        <div class="scenario-card-foot">
-          <span class="scenario-medals">${def.recommendedMode === 'physics' ? 'Physics Mode' : 'Visual / Swerve'}</span>
-          <button type="button" class="scenario-start-btn">${isActive ? 'Restart Drill' : 'Start Drill'}</button>
-        </div>
-      `;
-
-      const startBtn = card.querySelector('.scenario-start-btn') as HTMLButtonElement;
+      const foot = document.createElement('div');
+      foot.className = 'scenario-card-foot';
+      const modeSpan = document.createElement('span');
+      modeSpan.className = 'scenario-medals';
+      modeSpan.textContent =
+        def.recommendedMode === 'physics' ? 'Physics Mode' : 'Visual / Swerve';
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'scenario-start-btn';
+      startBtn.textContent = isActive ? 'Restart Drill' : 'Start Drill';
       startBtn.addEventListener('click', () => {
         this.setTrainingDrawerOpen(false);
         this.engine.startScenario(def.id as ScenarioId);
       });
+      foot.append(modeSpan, startBtn);
 
+      card.append(top, h3, desc, meta, foot);
       this.trainingGridEl.appendChild(card);
     }
   }
 
-  private renderTrainingHud(training: TrainingStateSnapshot): void {
+  private renderTrainingHud(training: TrainingStateSnapshot, ghost: GhostStateSnapshot): void {
     const isActive = training.id !== 'free';
     this.trainingActivePillEl.classList.toggle('hidden', !isActive);
 
@@ -1168,6 +1414,10 @@ export class HudController {
           : `+${training.penaltySec.toFixed(1)}s`;
       this.trainingPillPenaltyEl.classList.toggle('has-penalty', hasPen);
       this.trainingActivePillEl.classList.toggle('penalty-flash', training.penaltyFlashSec > 0);
+      this.trainingGhostChipEl.classList.toggle(
+        'hidden',
+        !(ghost.active && training.status === 'running'),
+      );
 
       this.trainingPillProgressEl.textContent = training.progressLabel;
       this.trainingPillTipEl.textContent = training.coachingTip;
@@ -1246,7 +1496,10 @@ export class HudController {
     this.poseYEl.textContent = `${pose.wpiY.toFixed(2)} m`;
     this.poseHeadingEl.textContent = `${pose.headingDeg.toFixed(1)}°`;
 
-    const linSpeed = Math.hypot(snap.telemetry.vx, snap.telemetry.vy);
+    const linSpeed =
+      snap.mode === 'physics'
+        ? snap.renderedPose.speedMps
+        : Math.hypot(snap.telemetry.vx, snap.telemetry.vy);
     this.speedLinEl.textContent = `${linSpeed.toFixed(2)} m/s`;
     this.speedOmegaEl.textContent = `${snap.telemetry.omegaDegPerSec.toFixed(0)} °/s`;
 
@@ -1320,10 +1573,13 @@ export class HudController {
       }
     }
 
-    // 10. Update Driver Training HUD Pill, Drawer & Completion Overlay
-    this.renderTrainingHud(snap.training);
+    // 10. Update Driver Training HUD Pill, PB Ghost Chip, Drawer & Completion Overlay
+    this.renderTrainingHud(snap.training, snap.ghost);
 
     // 11. Update Match Scoreboard Pill, Match/Drive Panel & Dynamic Controls Legend
     this.renderMatchHud(snap.match, snap.training.id !== 'free');
+
+    // 12. Render 2D Overhead Field Radar Mini-Map
+    this.miniMap.render(snap);
   }
 }

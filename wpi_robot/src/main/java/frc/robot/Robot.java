@@ -4,11 +4,14 @@ import edu.wpi.first.math.MathUtil;
 import edu.wpi.first.math.geometry.Pose2d;
 import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.kinematics.ChassisSpeeds;
+import edu.wpi.first.networktables.TimestampedBoolean;
+import edu.wpi.first.networktables.TimestampedString;
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.RobotBase;
 import edu.wpi.first.wpilibj.TimedRobot;
 import edu.wpi.first.wpilibj.XboxController;
 import edu.wpi.first.wpilibj.simulation.DriverStationSim;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * WPILib TimedRobot running a 50 Hz REV MAXSwerve simulation with Multi-Drive modes
@@ -16,7 +19,7 @@ import edu.wpi.first.wpilibj.simulation.DriverStationSim;
  * 4 WPILib Autonomous routines, and a live FRC Match &amp; Scoring Engine over NT4.
  *
  * <p>Runs natively on macOS (Apple Silicon &amp; Intel), Windows, and Linux with zero NI Driver Station
- * required. Automatically enables teleop in simulation unless {@code SIM_AUTO_ENABLE=false}.
+ * required. Automatically enables teleop once at simulation startup unless {@code SIM_AUTO_ENABLE=false}.
  */
 public class Robot extends TimedRobot {
     private final XboxController m_controller = new XboxController(Constants.Driver.kControllerPort);
@@ -28,6 +31,10 @@ public class Robot extends TimedRobot {
     private final AutonEngine m_autonEngine = new AutonEngine();
     private final NetworkTablesPublisher m_nt;
     private final boolean m_autoEnableSim;
+    private final AtomicBoolean m_closed = new AtomicBoolean(false);
+
+    private boolean m_didAutoEnableSim = false;
+    private boolean m_syncedThisTick = false;
 
     private double m_simTimeSeconds = 0.0;
     private boolean m_fieldRelative = true;
@@ -37,6 +44,7 @@ public class Robot extends TimedRobot {
 
     private String m_lastControlDriveModeRaw = null;
     private Boolean m_lastInputFieldRelative = null;
+
     private double m_lastResetCounter = 0.0;
     private double m_lastMatchCommandSeq = 0.0;
     private double m_lastScoringCommandSeq = 0.0;
@@ -87,52 +95,27 @@ public class Robot extends TimedRobot {
 
         if (RobotBase.isSimulation()) {
             DriverStation.silenceJoystickConnectionWarning(true);
-            if (m_autoEnableSim) {
-                enableSimulatedTeleop();
-            }
+            autoEnableSimOnce();
         }
     }
 
     @Override
     public void simulationInit() {
-        if (m_autoEnableSim) {
-            enableSimulatedTeleop();
-        }
+        autoEnableSimOnce();
     }
 
     @Override
     public void simulationPeriodic() {
-        if (m_autoEnableSim) {
-            enableSimulatedTeleop();
-        }
+        // Intentionally empty: do NOT re-force Teleop or clear E-Stop every 20 ms so SimGUI
+        // Autonomous/Disabled/Test/E-Stop transitions remain respected.
     }
 
     @Override
     public void robotPeriodic() {
-        // 1. Sync mode, driveMode, speedProfile, auton selection, match & scoring commands
-        m_mode = m_nt.readMode(m_mode);
-        syncControlAndMatchCommands();
+        // Ensure commands/controls are synced once per tick even when robotPeriodic() is driven standalone
+        syncControlAndMatchCommandsOnce();
 
-        // 2. Handle monotonic reset counter (/sim/control/reset)
-        NetworkTablesPublisher.ResetCommand resetCmd = m_nt.readResetCommand();
-        if (resetCmd.counter > m_lastResetCounter) {
-            m_lastResetCounter = resetCmd.counter;
-            Pose2d resetPose = new Pose2d(
-                resetCmd.xMeters,
-                resetCmd.yMeters,
-                Rotation2d.fromDegrees(resetCmd.headingDeg)
-            );
-            m_swerveSim.resetPose(resetPose);
-            System.out.printf(
-                "[wpi_robot] Pose reset (#%.0f) -> (x=%.2f, y=%.3f, heading=%.1f deg)%n",
-                m_lastResetCounter,
-                resetPose.getX(),
-                resetPose.getY(),
-                resetPose.getRotation().getDegrees()
-            );
-        }
-
-        // 3. Advance monotonic simulation heartbeat and publish all 50 Hz telemetry topics
+        // Advance monotonic simulation heartbeat and publish all 50 Hz telemetry topics
         m_simTimeSeconds += Constants.Simulation.kUpdatePeriodSeconds;
         m_nt.publishAll(
             m_swerveSim.getPose(),
@@ -148,11 +131,14 @@ public class Robot extends TimedRobot {
             m_matchEngine,
             m_autonEngine
         );
+
+        // Reset per-tick sync guard for the next 20 ms cycle
+        m_syncedThisTick = false;
     }
 
     @Override
     public void autonomousInit() {
-        syncControlAndMatchCommands();
+        syncControlAndMatchCommandsOnce();
         if (m_matchEngine.getPhase() != MatchScoringEngine.MatchPhase.AUTON) {
             m_matchEngine.startAuton();
             m_autonEngine.startSelected(m_swerveSim, m_matchEngine);
@@ -161,13 +147,13 @@ public class Robot extends TimedRobot {
 
     @Override
     public void autonomousPeriodic() {
-        syncControlAndMatchCommands();
+        syncControlAndMatchCommandsOnce();
         stepAutonomousTick(Constants.Simulation.kUpdatePeriodSeconds);
     }
 
     @Override
     public void teleopPeriodic() {
-        syncControlAndMatchCommands();
+        syncControlAndMatchCommandsOnce();
 
         double dt = Constants.Simulation.kUpdatePeriodSeconds;
         MatchScoringEngine.MatchPhase phase = m_matchEngine.getPhase();
@@ -192,59 +178,152 @@ public class Robot extends TimedRobot {
 
     @Override
     public void disabledPeriodic() {
+        syncControlAndMatchCommandsOnce();
         stopDrivetrain(Constants.Simulation.kUpdatePeriodSeconds);
     }
 
     @Override
     public void close() {
-        m_nt.close();
-        super.close();
+        if (m_closed.compareAndSet(false, true)) {
+            m_nt.close();
+            super.close();
+        }
+    }
+
+    private void autoEnableSimOnce() {
+        if (m_autoEnableSim && !m_didAutoEnableSim) {
+            m_didAutoEnableSim = true;
+            enableSimulatedTeleop();
+        }
+    }
+
+    private void syncControlAndMatchCommandsOnce() {
+        if (m_syncedThisTick) {
+            return;
+        }
+        m_syncedThisTick = true;
+        syncControlAndMatchCommands();
     }
 
     private void syncControlAndMatchCommands() {
-        // 1. DriveMode & legacy fieldRelative synchronization
-        String rawDriveMode = m_nt.readDriveModeRawIfExists();
-        if (rawDriveMode != null && !rawDriveMode.isBlank() && !rawDriveMode.equals(m_lastControlDriveModeRaw)) {
-            m_lastControlDriveModeRaw = rawDriveMode;
-            DriveMode parsed = DriveMode.fromWireName(rawDriveMode, m_driveMode);
-            m_driveMode = parsed;
-            m_fieldRelative = parsed.isFieldRelative();
-        }
+        // 1. Simulation mode (/sim/control/mode)
+        m_mode = m_nt.readMode(m_mode);
 
-        Boolean ntFieldRelative = m_nt.readInputFieldRelativeIfExists();
-        if (ntFieldRelative != null && !ntFieldRelative.equals(m_lastInputFieldRelative)) {
-            m_lastInputFieldRelative = ntFieldRelative;
-            if (m_driveMode.isSwerve()) {
-                m_fieldRelative = ntFieldRelative;
-                m_driveMode = m_fieldRelative ? DriveMode.SWERVE_FIELD : DriveMode.SWERVE_ROBOT;
-            }
-        }
+        // 2. DriveMode <-> legacy input/fieldRelative synchronization (timestamp + cache aware)
+        syncDriveModeAndFieldRelative();
 
-        // 2. SpeedProfile
+        // 3. SpeedProfile
         SpeedProfile requestedProfile = m_nt.readSpeedProfile(m_speedProfile);
         if (requestedProfile != m_speedProfile) {
             m_speedProfile = requestedProfile;
             m_swerveSim.setSpeedProfile(m_speedProfile);
         }
 
-        // 3. Autonomous routine selection (always read BEFORE match command so same-tick start uses new routine)
+        // 4. Pose reset (/sim/control/reset) — processed BEFORE match/command so same-tick
+        //    control/reset cannot clobber start-auton / start-match's start pose.
+        NetworkTablesPublisher.ResetCommand resetCmd = m_nt.readResetCommand();
+        if (!resetCmd.exists || !Double.isFinite(resetCmd.counter) || resetCmd.counter <= 0.0) {
+            m_lastResetCounter = 0.0;
+        } else if (resetCmd.counter != m_lastResetCounter) {
+            m_lastResetCounter = resetCmd.counter;
+            double clampedX = MathUtil.clamp(resetCmd.xMeters, 0.0, Constants.Field.kLengthMeters);
+            double clampedY = MathUtil.clamp(resetCmd.yMeters, 0.0, Constants.Field.kWidthMeters);
+            double safeHeading = Double.isFinite(resetCmd.headingDeg)
+                ? resetCmd.headingDeg
+                : Constants.Field.kDefaultStartHeadingDeg;
+            Pose2d resetPose = new Pose2d(clampedX, clampedY, Rotation2d.fromDegrees(safeHeading));
+            m_swerveSim.resetPose(resetPose);
+            System.out.printf(
+                "[wpi_robot] Pose reset (#%.0f) -> (x=%.2f, y=%.3f, heading=%.1f deg)%n",
+                m_lastResetCounter,
+                resetPose.getX(),
+                resetPose.getY(),
+                resetPose.getRotation().getDegrees()
+            );
+        }
+
+        // 5. Autonomous routine selection (read BEFORE match command so same-tick start uses new routine;
+        //    m_activeAuton stays isolated if a routine is already running)
         String requestedAuton = m_nt.readAutonSelectedIfExists();
         if (requestedAuton != null && !requestedAuton.isBlank()) {
             m_autonEngine.selectRoutine(requestedAuton);
         }
 
-        // 4. Match commands (/sim/match/command + monotonic /sim/match/commandSeq)
+        boolean commandsAllowed = DriverStation.isEnabled();
+
+        // 6. Match commands (/sim/match/command + /sim/match/commandSeq)
+        //    Handles client reconnects (seq reset to 1.0) and split-topic races (blank command).
         NetworkTablesPublisher.SequencedCommand matchCmd = m_nt.readMatchCommand();
-        if (matchCmd.seq > m_lastMatchCommandSeq) {
+        if (!matchCmd.exists || !Double.isFinite(matchCmd.seq) || matchCmd.seq <= 0.0) {
+            m_lastMatchCommandSeq = 0.0;
+        } else if (matchCmd.seq != m_lastMatchCommandSeq && !matchCmd.command.isBlank()) {
             m_lastMatchCommandSeq = matchCmd.seq;
-            handleMatchCommand(matchCmd.command);
+            if (commandsAllowed) {
+                handleMatchCommand(matchCmd.command);
+            }
         }
 
-        // 5. Scoring commands (/sim/scoring/command + monotonic /sim/scoring/commandSeq)
+        // 7. Scoring commands (/sim/scoring/command + /sim/scoring/commandSeq)
         NetworkTablesPublisher.SequencedCommand scoringCmd = m_nt.readScoringCommand();
-        if (scoringCmd.seq > m_lastScoringCommandSeq) {
+        if (!scoringCmd.exists || !Double.isFinite(scoringCmd.seq) || scoringCmd.seq <= 0.0) {
+            m_lastScoringCommandSeq = 0.0;
+        } else if (scoringCmd.seq != m_lastScoringCommandSeq && !scoringCmd.command.isBlank()) {
             m_lastScoringCommandSeq = scoringCmd.seq;
-            m_matchEngine.handleScoringCommand(scoringCmd.command, m_swerveSim.getPose());
+            if (commandsAllowed) {
+                m_matchEngine.handleScoringCommand(scoringCmd.command, m_swerveSim.getPose());
+            }
+        }
+    }
+
+    private void syncDriveModeAndFieldRelative() {
+        TimestampedString[] driveModeUpdates = m_nt.readDriveModeQueue();
+        TimestampedBoolean[] fieldRelUpdates = m_nt.readInputFieldRelativeQueue();
+
+        TimestampedString latestDriveMode = driveModeUpdates.length > 0
+            ? driveModeUpdates[driveModeUpdates.length - 1]
+            : null;
+        TimestampedBoolean latestFieldRel = fieldRelUpdates.length > 0
+            ? fieldRelUpdates[fieldRelUpdates.length - 1]
+            : null;
+
+        boolean hasDriveMode = latestDriveMode != null
+            && latestDriveMode.value != null
+            && !latestDriveMode.value.isBlank();
+        boolean hasFieldRel = latestFieldRel != null;
+
+        if (hasDriveMode && hasFieldRel) {
+            // Apply in chronological order so the most recent client write wins;
+            // on equal timestamps, explicit control/driveMode takes precedence.
+            if (latestFieldRel.timestamp > latestDriveMode.timestamp) {
+                applyControlDriveMode(latestDriveMode.value);
+                applyInputFieldRelative(latestFieldRel.value);
+            } else {
+                applyInputFieldRelative(latestFieldRel.value);
+                applyControlDriveMode(latestDriveMode.value);
+            }
+        } else if (hasDriveMode) {
+            applyControlDriveMode(latestDriveMode.value);
+        } else if (hasFieldRel) {
+            applyInputFieldRelative(latestFieldRel.value);
+        }
+    }
+
+    private void applyControlDriveMode(String rawDriveMode) {
+        DriveMode parsed = DriveMode.fromWireName(rawDriveMode, m_driveMode);
+        m_driveMode = parsed;
+        m_fieldRelative = parsed.isFieldRelative();
+        // Update BOTH cached trackers so subsequent toggles on either topic are never ignored
+        m_lastControlDriveModeRaw = m_driveMode.getWireName();
+        m_lastInputFieldRelative = m_fieldRelative;
+    }
+
+    private void applyInputFieldRelative(boolean ntFieldRelative) {
+        m_lastInputFieldRelative = ntFieldRelative;
+        if (m_driveMode.isSwerve()) {
+            m_fieldRelative = ntFieldRelative;
+            m_driveMode = m_fieldRelative ? DriveMode.SWERVE_FIELD : DriveMode.SWERVE_ROBOT;
+            // Update BOTH cached trackers so subsequent toggles on either topic are never ignored
+            m_lastControlDriveModeRaw = m_driveMode.getWireName();
         }
     }
 
@@ -257,16 +336,19 @@ public class Robot extends TimedRobot {
             case "start-auton":
                 m_matchEngine.startAuton();
                 m_autonEngine.startSelected(m_swerveSim, m_matchEngine);
-                System.out.printf("[wpi_robot] AUTON started: routine=%s%n", m_autonEngine.getSelectedRoutineId());
+                System.out.printf("[wpi_robot] AUTON started: routine=%s%n", m_autonEngine.getActiveRoutineId());
                 break;
             case "start-match":
                 m_matchEngine.startMatch();
                 m_autonEngine.startSelected(m_swerveSim, m_matchEngine);
-                System.out.printf("[wpi_robot] FULL MATCH started: routine=%s%n", m_autonEngine.getSelectedRoutineId());
+                System.out.printf("[wpi_robot] FULL MATCH started: routine=%s%n", m_autonEngine.getActiveRoutineId());
                 break;
             case "start-teleop":
                 m_autonEngine.stop();
                 m_matchEngine.startTeleop();
+                if (m_driveMode.isDifferential()) {
+                    m_swerveSim.normalizeModulesForDifferential();
+                }
                 System.out.println("[wpi_robot] TELEOP started");
                 break;
             case "standby":
@@ -281,17 +363,34 @@ public class Robot extends TimedRobot {
     }
 
     private void stepAutonomousTick(double dt) {
-        ChassisSpeeds autoSpeeds = m_autonEngine.step(m_swerveSim.getPose(), m_matchEngine, dt);
-        m_swerveSim.drive(
-            autoSpeeds.vxMetersPerSecond,
-            autoSpeeds.vyMetersPerSecond,
-            autoSpeeds.omegaRadiansPerSecond,
-            true,
-            dt
-        );
+        if (m_autonEngine.isCompleted()) {
+            if (m_driveMode.isDifferential()) {
+                // Smoothly align wheels to 0 deg once auton steps finish so Teleop Arcade/Tank starts aligned
+                m_swerveSim.driveDifferential(0.0, 0.0, dt);
+            } else {
+                m_swerveSim.drive(0.0, 0.0, 0.0, true, dt);
+            }
+        } else {
+            ChassisSpeeds autoSpeeds = m_autonEngine.step(m_swerveSim.getPose(), m_matchEngine, dt);
+            m_swerveSim.drive(
+                autoSpeeds.vxMetersPerSecond,
+                autoSpeeds.vyMetersPerSecond,
+                autoSpeeds.omegaRadiansPerSecond,
+                true,
+                dt
+            );
+        }
+
         boolean autonEnded = m_matchEngine.update(dt, m_swerveSim.getPose());
         if (autonEnded) {
-            m_autonEngine.stop();
+            if (m_matchEngine.getPhase() == MatchScoringEngine.MatchPhase.FINISHED) {
+                m_autonEngine.finish();
+            } else {
+                m_autonEngine.stop();
+                if (m_driveMode.isDifferential()) {
+                    m_swerveSim.normalizeModulesForDifferential();
+                }
+            }
         }
     }
 
@@ -383,6 +482,10 @@ public class Robot extends TimedRobot {
         return m_driveMode;
     }
 
+    boolean isFieldRelative() {
+        return m_fieldRelative;
+    }
+
     SpeedProfile getSpeedProfile() {
         return m_speedProfile;
     }
@@ -402,5 +505,6 @@ public class Robot extends TimedRobot {
         DriverStationSim.setEStop(false);
         DriverStationSim.setEnabled(true);
         DriverStationSim.notifyNewData();
+        DriverStation.refreshData();
     }
 }

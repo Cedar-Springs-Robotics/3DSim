@@ -5,6 +5,7 @@ import {
   getNextScenarioId,
   getScenarioDefinition,
   listScenarioMetadata,
+  SCENARIO_BY_ID,
   type DifficultyTier,
   type MedalTier,
   type ScenarioDefinition,
@@ -85,11 +86,12 @@ export interface StorageLike {
 }
 
 const PB_STORAGE_KEY = 'frc_web_sim_training_pbs_v1';
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function getDefaultStorage(): StorageLike | null {
   try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
+    if (typeof window !== 'undefined' && 'localStorage' in window && window.localStorage) {
+      return window.localStorage;
     }
   } catch {
     // localStorage blocked or unavailable (e.g. sandboxed iframe / Node)
@@ -145,14 +147,19 @@ export class TrainingManager {
     try {
       const raw = this.storage.getItem(PB_STORAGE_KEY);
       if (!raw) return;
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (!parsed || typeof parsed !== 'object') return;
-      for (const [k, v] of Object.entries(parsed)) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (FORBIDDEN_KEYS.has(k) || !SCENARIO_BY_ID.has(k as Exclude<ScenarioId, 'free'>)) {
+          continue;
+        }
         if (
           v &&
           typeof v === 'object' &&
           typeof (v as PersonalBestRecord).bestTimeSec === 'number' &&
-          Number.isFinite((v as PersonalBestRecord).bestTimeSec)
+          Number.isFinite((v as PersonalBestRecord).bestTimeSec) &&
+          (v as PersonalBestRecord).bestTimeSec > 0 &&
+          (v as PersonalBestRecord).bestTimeSec <= 86400
         ) {
           const rec = v as PersonalBestRecord;
           const validMedal: MedalTier =
@@ -160,7 +167,7 @@ export class TrainingManager {
               ? rec.medal
               : 'none';
           this.personalBests[k as ScenarioId] = {
-            bestTimeSec: rec.bestTimeSec,
+            bestTimeSec: Number(rec.bestTimeSec.toFixed(3)),
             medal: validMedal,
           };
         }
@@ -255,6 +262,20 @@ export class TrainingManager {
     this.personalBests = {};
     this.isNewPersonalBest = false;
     this.savePersonalBests();
+  }
+
+  /**
+   * Computes defender states at `elapsedSec + dtSec` so Rapier3D kinematic colliders
+   * step with zero 1-frame lag relative to `step(dtSec)`.
+   */
+  public peekDefendersAt(dtSec: number): DefenderLiveState[] {
+    const def = this.activeScenario;
+    if (!def || def.defenders.length === 0) return [];
+    if (this.status !== 'running') {
+      return this.defenders.map((d) => ({ ...d }));
+    }
+    const dt = Math.max(0, Math.min(dtSec, 0.25));
+    return this.computeDefenderStates(def, this.elapsedSec + dt);
   }
 
   private computeDefenderStates(def: ScenarioDefinition, tSec: number): DefenderLiveState[] {

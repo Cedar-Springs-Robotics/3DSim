@@ -3,17 +3,24 @@ services:
     build:
       context: ./wpi_robot
       dockerfile: Dockerfile
-    container_name: frc-sim-wpi-robot
     environment:
       NT_BIND_ADDRESS: ""
       NT4_PORT: "5810"
       NT3_PORT: "1735"
-      NT_PERSIST_FILE: "/tmp/networktables.json"
-      SIM_AUTO_ENABLE: "true"
-      SIM_HEADLESS: "true"
+      NT_PERSIST_FILE: "${NT_PERSIST_FILE:-/tmp/networktables.json}"
+      SIM_AUTO_ENABLE: "${SIM_AUTO_ENABLE:-true}"
+      SIM_HEADLESS: "${SIM_HEADLESS:-true}"
     ports:
-      - "${NT4_PORT:-5810}:5810"
-      - "${NT3_PORT:-1735}:1735"
+      - "${BIND_HOST:-127.0.0.1}:${NT4_PORT:-5810}:5810"
+      - "${BIND_HOST:-127.0.0.1}:${NT3_PORT:-1735}:1735"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/5810"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
   web-sim:
@@ -21,10 +28,13 @@ services:
       context: ./web_sim
       dockerfile: Dockerfile
       args:
-        VITE_NT4_URL: "${VITE_NT4_URL:-ws://127.0.0.1:5810/nt/frc-web-sim}"
-    container_name: frc-sim-web-sim
+        VITE_NT4_URL: "${VITE_NT4_URL:-/nt/frc-web-sim}"
+        VITE_SOURCEMAP: "${VITE_SOURCEMAP:-false}"
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "${BIND_HOST:-127.0.0.1}:${WEB_PORT:-8080}:8080"
     depends_on:
-      - wpi-robot
+      wpi-robot:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped

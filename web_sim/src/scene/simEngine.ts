@@ -19,6 +19,7 @@ import {
   wrapAngleRad,
 } from '../core/axisConverter';
 import { InputManager, type ModalOverlayState } from '../core/inputManager';
+import type { CustomAutonWaypoint } from '../core/customAuton';
 import { LocalMatchEngine, type ScoringTargetId } from '../core/localMatchEngine';
 import { LocalSwerveSim } from '../core/localSwerveSim';
 import { Nt4Client } from '../core/nt4Client';
@@ -28,6 +29,7 @@ import type {
   CameraId,
   DriveCommand,
   DriveMode,
+  GhostStateSnapshot,
   MatchStateSnapshot,
   RobotTelemetry,
   SimMode,
@@ -40,6 +42,7 @@ import { CadLoaderController } from './cadLoader';
 import { CameraRigController } from './cameraRig';
 import { buildRobot, type RobotVisualRig } from './robotBuilder';
 import { ScoringVisuals } from './scoringVisuals';
+import { GhostRecorder } from '../training/ghostRecorder';
 import type { ScenarioId, ScenarioMetadata } from '../training/scenarios';
 import { TrainingManager, type TrainingStateSnapshot } from '../training/trainingManager';
 import { TrainingVisuals } from '../training/trainingVisuals';
@@ -48,6 +51,7 @@ export interface SimEngineCallbacks {
   onHudUpdate?: (snapshot: SimStateSnapshot) => void;
   onToggleTrainingDrawer?: () => void;
   onToggleMatchPanel?: () => void;
+  onToggleMiniMap?: () => void;
   onScoreToast?: (message: string) => void;
   onEscape?: () => void;
   getModalState?: () => ModalOverlayState;
@@ -77,6 +81,7 @@ export class SimEngine {
   public readonly input: InputManager;
   public readonly training: TrainingManager;
   public readonly trainingVisuals: TrainingVisuals;
+  public readonly ghostRecorder: GhostRecorder;
   public readonly scoringVisuals: ScoringVisuals;
 
   private container: HTMLElement;
@@ -85,10 +90,12 @@ export class SimEngine {
   private latestTelemetry: RobotTelemetry;
   private latestMatchState: MatchStateSnapshot;
 
-  // Rendered robot pose (Three.js world space)
+  // Rendered robot pose (Three.js world space) & actual achieved speed
   private renderedX = 0;
   private renderedZ = 0;
   private renderedYawRad = 0;
+  private renderedSpeedMps = 0;
+  private unsubscribeNtStatus: (() => void) | null = null;
 
   // Brief NT4 reset grace window so stale in-flight telemetry never triggers phantom gates/penalties
   private ntResetGraceSec = 0;
@@ -121,11 +128,15 @@ export class SimEngine {
     this.container = container;
     this.callbacks = callbacks;
 
+    const preserveDrawingBuffer =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('capture') === '1';
+
     this.scene = new THREE.Scene();
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer,
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
@@ -153,9 +164,19 @@ export class SimEngine {
     this.latestTelemetry = this.localSim.getTelemetry();
     this.latestMatchState = this.localMatch.getState();
     this.nt4 = new Nt4Client();
+    this.unsubscribeNtStatus = this.nt4.onStatusChange((connected) => {
+      if (connected) {
+        // Push local simulation preferences to NT4 immediately on reconnect
+        this.nt4.publishMode(this.mode);
+        this.nt4.publishDriveMode(this.input.getDriveMode());
+        this.nt4.publishSpeedProfile(this.input.getSpeedProfile());
+        this.nt4.publishAutonSelected(this.localMatch.getState().autonSelected);
+      }
+    });
     this.physics = new PhysicsWorld();
     this.training = new TrainingManager();
     this.trainingVisuals = new TrainingVisuals(this.scene);
+    this.ghostRecorder = new GhostRecorder();
 
     // Initialize visual pose at default WPILib spawn
     const startThree = wpiToThree(DEFAULT_ROBOT_X, DEFAULT_ROBOT_Y, 0);
@@ -189,6 +210,7 @@ export class SimEngine {
         }
       },
       onToggleTrainingDrawer: () => this.callbacks.onToggleTrainingDrawer?.(),
+      onToggleMiniMap: () => this.callbacks.onToggleMiniMap?.(),
       onRestartScenario: () => {
         if (this.training.getActiveId() !== 'free') {
           this.restartScenario();
@@ -226,9 +248,15 @@ export class SimEngine {
     }
     window.removeEventListener('resize', this.boundResize);
     this.input.detach();
+    this.unsubscribeNtStatus?.();
+    this.unsubscribeNtStatus = null;
     this.nt4.dispose();
-    this.trainingVisuals.clear();
-    this.scoringVisuals.clear();
+    this.cadLoader.dispose();
+    this.trainingVisuals.dispose();
+    this.scoringVisuals.dispose();
+    this.robot.dispose();
+    this.arena.dispose();
+    this.physics.dispose();
     this.cameraRig.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -257,8 +285,18 @@ export class SimEngine {
 
   public setMode(mode: SimMode): void {
     if (this.mode === mode) return;
+    const prevMode = this.mode;
     this.mode = mode;
     this.localSim.setMode(mode);
+
+    // Sync physics-blocked pose back to localSim when toggling Physics -> Visual so robot never wall-teleports!
+    if (prevMode === 'physics' && mode === 'visual' && !this.nt4.hasLiveTelemetry()) {
+      const wpi = threeToWpi(this.renderedX, 0, this.renderedZ);
+      const headingDeg = threeYawRadToWpiHeadingDeg(this.renderedYawRad);
+      this.localSim.syncPose(wpi.x, wpi.y, headingDeg);
+      this.latestTelemetry = this.localSim.getTelemetry();
+    }
+
     this.physics.setMode(mode, {
       x: this.renderedX,
       y: 0,
@@ -275,6 +313,7 @@ export class SimEngine {
 
   public setAlliance(alliance: AllianceColor): void {
     this.alliance = alliance;
+    this.localMatch.setAlliance(alliance);
     this.robot.setAllianceColor(alliance);
     this.pushHudNow();
   }
@@ -332,8 +371,11 @@ export class SimEngine {
 
     const selected = this.localMatch.getState().autonSelected;
     if (this.nt4.hasLiveTelemetry()) {
+      const startPose = this.localMatch.getAutonStartPose(selected);
       this.nt4.publishAutonSelected(selected);
       this.nt4.publishMatchCommand('start-auton');
+      this.ntResetGraceSec = 0.25;
+      this.ntResetTargetWpi = { x: startPose.x, y: startPose.y };
       // Optimistically update phase for immediate UI feedback
       this.latestMatchState = {
         ...this.latestMatchState,
@@ -350,6 +392,30 @@ export class SimEngine {
     this.pushHudNow();
   }
 
+  public runCustomAuton(waypoints: ReadonlyArray<CustomAutonWaypoint>, preload = true): void {
+    if (this.training.getActiveId() !== 'free') {
+      this.stopScenario();
+    }
+    this.input.clearAllOverrides();
+    this.restoreAllConsumedNotes();
+    this.scoringVisuals.clear();
+
+    const startPose = this.localMatch.startCustomAuton(waypoints, preload);
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishMatchCommand('standby');
+      this.ntResetGraceSec = 0.25;
+      this.ntResetTargetWpi = { x: startPose.x, y: startPose.y };
+      if (preload) {
+        this.nt4.publishScoringCommand('preload');
+      }
+    }
+    this.resetRobotPoseOnly(startPose.x, startPose.y, startPose.headingDeg);
+    this.latestMatchState = this.localMatch.getState();
+    this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+    this.syncObservedCounters(this.latestMatchState);
+    this.pushHudNow();
+  }
+
   public startMatch(): void {
     if (this.training.getActiveId() !== 'free') {
       this.stopScenario();
@@ -360,8 +426,11 @@ export class SimEngine {
 
     const selected = this.localMatch.getState().autonSelected;
     if (this.nt4.hasLiveTelemetry()) {
+      const startPose = this.localMatch.getAutonStartPose(selected);
       this.nt4.publishAutonSelected(selected);
       this.nt4.publishMatchCommand('start-match');
+      this.ntResetGraceSec = 0.25;
+      this.ntResetTargetWpi = { x: startPose.x, y: startPose.y };
       this.latestMatchState = {
         ...this.latestMatchState,
         phase: 'AUTON',
@@ -608,17 +677,36 @@ export class SimEngine {
     return this.training.getState();
   }
 
+  public getGhostState(): GhostStateSnapshot {
+    return this.ghostRecorder.getState();
+  }
+
   public startScenario(id: ScenarioId | string): TrainingStateSnapshot {
     if (id === 'free') {
       this.stopScenario();
       return this.training.getState();
     }
 
+    // Strict mutual exclusion: stop/reset any active Match or Auton (local & live NT4)
+    // and clear carried Note visual so Auton can NEVER hijack a Training Drill!
+    this.input.clearAllOverrides();
+    this.scoringVisuals.clear();
+    this.localMatch.resetMatch();
+    if (this.nt4.isConnected() || this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishMatchCommand('standby');
+    }
+    this.latestMatchState = this.localMatch.getState();
+    this.robot.setCarryingNote(false);
+    this.syncObservedCounters(this.latestMatchState);
+
     const def = this.training.startScenario(id as ScenarioId);
     if (!def) {
       this.stopScenario();
       return this.training.getState();
     }
+
+    // Start PB Ghost recording & playback for this drill
+    this.ghostRecorder.startDrill(def.id);
 
     // Build 3D props and configure clean arena physics for the drill
     this.trainingVisuals.buildForScenario(def);
@@ -663,12 +751,14 @@ export class SimEngine {
 
     const state = this.training.getState();
     this.trainingVisuals.update(0, state, this.physics.getScenarioPieceTransforms());
+    this.trainingVisuals.updateGhost(this.ghostRecorder.samplePlayback(0));
     this.pushHudNow();
     return state;
   }
 
   public stopScenario(): void {
     this.training.stopScenario();
+    this.ghostRecorder.stop();
     this.trainingVisuals.clear();
     this.physics.clearScenarioProps();
     this.setDefaultGamePiecesVisible(true);
@@ -718,6 +808,10 @@ export class SimEngine {
     this.noteRespawnTimers.clear();
     this.scoringVisuals.clear();
     this.resetRobotPoseOnly(wpiX, wpiY, headingDeg);
+    if (this.nt4.hasLiveTelemetry()) {
+      this.ntResetGraceSec = 0.25;
+      this.ntResetTargetWpi = { x: wpiX, y: wpiY };
+    }
     this.physics.resetGamePieces();
     const showDefault = this.training.getActiveId() === 'free';
     for (const mesh of this.arena.gamePieceMeshes.values()) {
@@ -776,11 +870,13 @@ export class SimEngine {
         threeY: 0,
         threeZ: this.renderedZ,
         threeYawRad: this.renderedYawRad,
+        speedMps: this.renderedSpeedMps,
       },
       cad: this.cadLoader.getStatus(),
       gamePieces: scenarioPieces.length > 0 ? scenarioPieces : defaultPieces,
       training: this.training.getState(),
       match: this.latestMatchState,
+      ghost: this.ghostRecorder.getState(),
     };
   }
 
@@ -803,19 +899,15 @@ export class SimEngine {
       this.currentFps = Math.round(sum / this.fpsSamples.length);
     }
 
-    // 1. Sample driver inputs (Keyboard / Gamepad / QA programmatic override)
+    // 1. Sample driver inputs (Keyboard / Touch / Gamepad / QA programmatic override)
     const driveCmd: DriveCommand = this.input.sampleDriveCommand();
 
-    // 2. Publish drive commands to NT4 at ~50 Hz (every 20 ms) whenever connected
-    if (this.nt4.isConnected() && nowMs - this.lastNtPublishMs >= 20) {
-      this.nt4.publishDriveCommand(driveCmd);
-      this.lastNtPublishMs = nowMs;
-    }
-
-    // 3. Fuse telemetry & match state: NT4 LIVE when backend streams, otherwise LOCAL SIM
+    // 2. Fuse telemetry & match state: NT4 LIVE when backend streams, otherwise LOCAL SIM
     const isLive = this.nt4.hasLiveTelemetry();
+    const isCustomAuton = this.localMatch.isCustomAutonActive();
+    let commandToPublish: DriveCommand = driveCmd;
 
-    if (isLive) {
+    if (isLive && !isCustomAuton) {
       const liveTel = this.nt4.readTelemetry(this.latestTelemetry);
       if (this.ntResetGraceSec > 0 && this.ntResetTargetWpi) {
         const distToReset = Math.hypot(
@@ -896,13 +988,17 @@ export class SimEngine {
         this.callbacks.onScoreToast?.(ntMatch.lastEvent);
       }
 
+      // Mirror live NT4 match state continuously into localMatch so >2s blips never wipe the scoreboard!
+      this.localMatch.syncFromSnapshot(ntMatch);
       this.latestMatchState = ntMatch;
       this.syncObservedCounters(ntMatch);
     } else {
-      this.ntResetGraceSec = 0;
-      this.ntResetTargetWpi = null;
+      if (!isLive) {
+        this.ntResetGraceSec = 0;
+        this.ntResetTargetWpi = null;
+      }
 
-      // Step Local Match & Auton Engine
+      // Step Local Match & Auton Engine (or live Custom Auton path)
       const matchStep = this.localMatch.step(
         dtSec,
         this.latestTelemetry.x,
@@ -910,6 +1006,7 @@ export class SimEngine {
         this.latestTelemetry.headingDeg,
       );
       const effectiveCmd = matchStep.autonDriveCmd ?? driveCmd;
+      commandToPublish = effectiveCmd;
       this.latestTelemetry = this.localSim.step(effectiveCmd, dtSec);
       this.latestMatchState = matchStep.state;
 
@@ -933,6 +1030,12 @@ export class SimEngine {
       this.syncObservedCounters(this.latestMatchState);
     }
 
+    // Publish drive commands to NT4 at ~50 Hz (every 20 ms) whenever connected
+    if (this.nt4.isConnected() && nowMs - this.lastNtPublishMs >= 20) {
+      this.nt4.publishDriveCommand(commandToPublish);
+      this.lastNtPublishMs = nowMs;
+    }
+
     // Keep carried orange Note visual on robot synced to `hasGamePiece`
     this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
 
@@ -953,19 +1056,22 @@ export class SimEngine {
     const targetPos = wpiToThree(this.latestTelemetry.x, this.latestTelemetry.y, 0);
     const targetYawRad = wpiHeadingToThreeYawRad(this.latestTelemetry.headingDeg);
 
-    // 4b. Sync kinematic defender positions into Rapier3D before stepping physics
+    // 4b. Pre-sync kinematic defender targets to `elapsedSec + dtSec` to eliminate 1-frame collider lag!
     const preTrainingState = this.training.getState();
-    if (preTrainingState.defenders.length > 0) {
-      this.physics.updateScenarioDefenders(preTrainingState.defenders);
+    const upcomingDefenders = this.training.peekDefendersAt(dtSec);
+    if (upcomingDefenders.length > 0) {
+      this.physics.updateScenarioDefenders(upcomingDefenders);
     }
 
     // 5. Step Rapier3D physics world & apply Visual-Only vs Physics-Interaction robot placement
     const physPose = this.physics.step(dtSec, targetPos.x, targetPos.z, targetYawRad);
+    const telemetrySpeedMps = Math.hypot(this.latestTelemetry.vx, this.latestTelemetry.vy);
 
     if (this.mode === 'physics') {
       this.renderedX = physPose.x;
       this.renderedZ = physPose.z;
       this.renderedYawRad = physPose.yawRad;
+      this.renderedSpeedMps = physPose.speedMps ?? telemetrySpeedMps;
     } else {
       const jump = Math.hypot(targetPos.x - this.renderedX, targetPos.z - this.renderedZ);
       if (jump > 1.5) {
@@ -979,6 +1085,7 @@ export class SimEngine {
         const yawErr = wrapAngleRad(targetYawRad - this.renderedYawRad);
         this.renderedYawRad = wrapAngleRad(this.renderedYawRad + yawErr * lerpAlpha);
       }
+      this.renderedSpeedMps = telemetrySpeedMps;
     }
 
     this.applyRobotTransform(this.renderedX, this.renderedZ, this.renderedYawRad);
@@ -986,13 +1093,10 @@ export class SimEngine {
     // 6. Animate all 4 REV MAXSwerve modules (steer angle + rolling wheel spin)
     this.robot.updateModules(this.latestTelemetry.modules, dtSec);
 
-    // 6b. Animate 3D parabolic Note shot arcs & Speaker/Amp hit flashes
-    this.scoringVisuals.update(dtSec);
-
     // 7. Sync dynamic game piece meshes from Rapier3D
     this.syncGamePieceMeshes();
 
-    // 7b. Step active Training Scenario state machine & animate 3D training props
+    // 7b. Step active Training Scenario state machine, Ghost Recorder & animate 3D training props
     const activeWpiPose =
       this.mode === 'physics'
         ? threeToWpi(this.renderedX, 0, this.renderedZ)
@@ -1001,7 +1105,14 @@ export class SimEngine {
       this.mode === 'physics'
         ? threeYawRadToWpiHeadingDeg(this.renderedYawRad)
         : this.latestTelemetry.headingDeg;
-    const robotSpeedMps = Math.hypot(this.latestTelemetry.vx, this.latestTelemetry.vy);
+
+    // 6b. Animate 3D parabolic Note shot arcs, Speaker/Amp hit flashes & Aim Sightline Range Rings
+    this.scoringVisuals.update(dtSec, {
+      hasGamePiece: this.latestMatchState.hasGamePiece,
+      robotWpiX: activeWpiPose.x,
+      robotWpiY: activeWpiPose.y,
+    });
+
     const scenarioPieceInputs = this.physics.isReady()
       ? this.physics.getScenarioPieceSnapshots().map((p) => ({
           id: p.id,
@@ -1016,19 +1127,52 @@ export class SimEngine {
         wpiX: activeWpiPose.x,
         wpiY: activeWpiPose.y,
         headingDeg: activeHeadingDeg,
-        speedMps: robotSpeedMps,
+        speedMps: this.renderedSpeedMps,
       },
       scenarioPieceInputs,
     );
+
+    // Step kinematic defenders AFTER training.step() so Rapier stays locked to training state
+    if (trainingState.defenders.length > 0) {
+      this.physics.updateScenarioDefenders(trainingState.defenders);
+    }
+
     if (trainingState.id !== 'free') {
+      if (trainingState.status === 'running') {
+        this.ghostRecorder.recordSample(
+          trainingState.elapsedSec,
+          activeWpiPose.x,
+          activeWpiPose.y,
+          activeHeadingDeg,
+        );
+        this.trainingVisuals.updateGhost(
+          this.ghostRecorder.samplePlayback(trainingState.elapsedSec),
+        );
+      } else if (trainingState.status === 'completed' && preTrainingState.status !== 'completed') {
+        this.ghostRecorder.commitIfPersonalBest(
+          trainingState.id,
+          trainingState.totalSec,
+          trainingState.isNewPersonalBest,
+          {
+            elapsedSec: trainingState.elapsedSec,
+            x: activeWpiPose.x,
+            y: activeWpiPose.y,
+            headingDeg: activeHeadingDeg,
+          },
+        );
+        this.trainingVisuals.updateGhost(null);
+        this.pushHudNow();
+      } else {
+        this.trainingVisuals.updateGhost(null);
+      }
+
       this.trainingVisuals.update(
         dtSec,
         trainingState,
         this.physics.isReady() ? this.physics.getScenarioPieceTransforms() : [],
       );
-      if (trainingState.status === 'completed' && preTrainingState.status !== 'completed') {
-        this.pushHudNow();
-      }
+    } else {
+      this.trainingVisuals.updateGhost(null);
     }
 
     // 8. Update active camera (OrbitControls or Robot-Mounted POV) & render frame

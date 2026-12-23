@@ -1,0 +1,7 @@
+build/
+.gradle/
+*.log
+networktables.json*
+.DS_Store
+.idea/
+*.iml

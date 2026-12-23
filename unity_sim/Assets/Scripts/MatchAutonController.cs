@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using FrcSim.Core;
 using UnityEngine;
 using UnityEngine.UI;
@@ -40,6 +41,8 @@ namespace FrcSim
 
         private readonly MatchScoringEvaluator m_offlineEvaluator = new MatchScoringEvaluator();
         private MatchScoringState m_currentState = new MatchScoringState();
+        private readonly HashSet<Material> m_ownedMaterials = new HashSet<Material>();
+        private readonly List<Button> m_createdButtons = new List<Button>();
 
         // 3D scene props
         private GameObject m_structuresRoot;
@@ -110,6 +113,15 @@ namespace FrcSim
 
         private void OnDestroy()
         {
+            for (int i = 0; i < m_createdButtons.Count; i++)
+            {
+                if (m_createdButtons[i] != null)
+                {
+                    m_createdButtons[i].onClick.RemoveAllListeners();
+                }
+            }
+            m_createdButtons.Clear();
+
             if (m_structuresRoot != null)
             {
                 Destroy(m_structuresRoot);
@@ -125,6 +137,25 @@ namespace FrcSim
                 Destroy(m_flyingNoteObj);
                 m_flyingNoteObj = null;
             }
+            if (m_scoreboardBar != null)
+            {
+                Destroy(m_scoreboardBar);
+                m_scoreboardBar = null;
+            }
+            if (m_controlOverlayPanel != null)
+            {
+                Destroy(m_controlOverlayPanel);
+                m_controlOverlayPanel = null;
+            }
+
+            foreach (Material mat in m_ownedMaterials)
+            {
+                if (mat != null)
+                {
+                    Destroy(mat);
+                }
+            }
+            m_ownedMaterials.Clear();
         }
 
         // --- Public Control API ---
@@ -233,12 +264,9 @@ namespace FrcSim
             else
             {
                 var (wx, wy) = GetCurrentRobotWpiPosition();
-                int points = m_offlineEvaluator.ExecuteScoringCommand(command, wx, wy);
+                m_offlineEvaluator.ExecuteScoringCommand(command, wx, wy);
                 m_currentState = m_offlineEvaluator.GetState();
-                if (points > 0)
-                {
-                    TriggerScoreVisualForCommand(command, wx, wy);
-                }
+                // Shot arc & goal flash are triggered once by RefreshStateAndVisuals via LastEventSeq.
             }
         }
 
@@ -285,22 +313,17 @@ namespace FrcSim
                 m_currentState = m_offlineEvaluator.Step(dt, wx, wy);
             }
 
-            // Detect new scoring events to drive toast & 3D shot arc
+            // Detect new scoring events to drive toast & 3D shot arc (only on actual scoring events!)
             if (m_currentState.LastEventSeq > m_lastSeenEventSeq)
             {
                 m_lastSeenEventSeq = m_currentState.LastEventSeq;
                 if (!string.IsNullOrEmpty(m_currentState.LastEvent))
                 {
                     ShowToast(m_currentState.LastEvent);
-                    string evtUpper = m_currentState.LastEvent.ToUpperInvariant();
-                    var (wx, wy) = GetCurrentRobotWpiPosition();
-                    if (evtUpper.Contains("SPEAKER"))
+                    if (ScoringFieldGeometry.TryClassifyScoringVisualEvent(m_currentState.LastEvent, out string scoreCmd))
                     {
-                        TriggerScoreVisualForCommand(ScoringCommands.ShootSpeaker, wx, wy);
-                    }
-                    else if (evtUpper.Contains("AMP"))
-                    {
-                        TriggerScoreVisualForCommand(ScoringCommands.ScoreAmp, wx, wy);
+                        var (wx, wy) = GetCurrentRobotWpiPosition();
+                        TriggerScoreVisualForCommand(scoreCmd, wx, wy);
                     }
                 }
             }
@@ -387,7 +410,7 @@ namespace FrcSim
                 glowColor: new Color(0.98f, 0.78f, 0.18f));
         }
 
-        private static Renderer BuildSpeakerHood(
+        private Renderer BuildSpeakerHood(
             Transform parent,
             string name,
             double wxBase,
@@ -433,7 +456,7 @@ namespace FrcSim
             return opening.GetComponent<Renderer>();
         }
 
-        private static Renderer BuildAmpPocket(
+        private Renderer BuildAmpPocket(
             Transform parent,
             string name,
             double wx,
@@ -558,6 +581,11 @@ namespace FrcSim
         private void StartGoalFlash(Renderer goalRenderer, Color baseColor)
         {
             if (goalRenderer == null) return;
+            // Restore previous goal's base color before switching flash target so overlapping flashes never stick green
+            if (m_flashingGoalRenderer != null && m_flashingGoalRenderer != goalRenderer)
+            {
+                ApplyColor(m_flashingGoalRenderer, m_flashingGoalBaseColor, 0.72f);
+            }
             m_flashingGoalRenderer = goalRenderer;
             m_flashingGoalBaseColor = baseColor;
             m_goalFlashTimer = 0.65f;
@@ -719,7 +747,7 @@ namespace FrcSim
             return mins > 0 ? $"{mins}:{secs:00.0}" : $"{secs:0.0}s";
         }
 
-        private static GameObject CreateStructurePart(
+        private GameObject CreateStructurePart(
             PrimitiveType primitive,
             string name,
             Transform parent,
@@ -740,14 +768,16 @@ namespace FrcSim
             return go;
         }
 
-        private static void ApplyColor(Renderer renderer, Color color, float emissionIntensity)
+        private void ApplyColor(Renderer renderer, Color color, float emissionIntensity)
         {
             if (renderer == null || renderer.material == null) return;
-            renderer.material.color = color;
-            if (emissionIntensity > 0f && renderer.material.HasProperty("_EmissionColor"))
+            Material mat = renderer.material;
+            m_ownedMaterials.Add(mat);
+            mat.color = color;
+            if (emissionIntensity > 0f && mat.HasProperty("_EmissionColor"))
             {
-                renderer.material.EnableKeyword("_EMISSION");
-                renderer.material.SetColor("_EmissionColor", color * emissionIntensity);
+                mat.EnableKeyword("_EMISSION");
+                mat.SetColor("_EmissionColor", color * emissionIntensity);
             }
         }
 
@@ -778,7 +808,7 @@ namespace FrcSim
             return text;
         }
 
-        private static Button CreateUiButton(
+        private Button CreateUiButton(
             Transform parent,
             string name,
             string label,
@@ -793,6 +823,7 @@ namespace FrcSim
             img.color = bgColor;
             var btn = go.AddComponent<Button>();
             btn.onClick.AddListener(onClick);
+            m_createdButtons.Add(btn);
 
             var rt = go.GetComponent<RectTransform>();
             rt.anchorMin = new Vector2(0f, 1f);

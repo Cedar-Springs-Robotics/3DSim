@@ -1,11 +1,4 @@
 using System;
-using System.Collections.Concurrent;
-using System.IO;
-using System.Net;
-using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Text;
-using System.Threading;
 using System.Threading.Tasks;
 using FrcSim.Core;
 using Xunit;
@@ -30,10 +23,21 @@ namespace FrcSim.Tests
         }
 
         [Fact]
-        public void DriveMode_ParseFallbackAndCycleOrder_WorkCleanly()
+        public void DriveMode_ParseFallbackUnderscoreNormalizationAndCycleOrder_WorkCleanly()
         {
             Assert.Equal(DriveMode.SwerveField, DriveModeUtil.ParseNtString(null));
+            Assert.Equal(DriveMode.SwerveField, DriveModeUtil.ParseNtString("swerve_field"));
+            Assert.Equal(DriveMode.SwerveRobot, DriveModeUtil.ParseNtString("SWERVE_ROBOT"));
             Assert.Equal(DriveMode.Tank, DriveModeUtil.ParseNtString("unknown-mode", DriveMode.Tank));
+
+            var (diagFwd, diagStrafe) = DriveModeUtil.NormalizeSwerveTranslation(1.0, 1.0);
+            Assert.True(Math.Sqrt(diagFwd * diagFwd + diagStrafe * diagStrafe) <= 1.0 + 1e-9);
+            Assert.Equal(1.0 / Math.Sqrt(2.0), diagFwd, 6);
+            Assert.Equal(1.0 / Math.Sqrt(2.0), diagStrafe, 6);
+
+            var (nanFwd, nanStrafe) = DriveModeUtil.NormalizeSwerveTranslation(double.NaN, double.PositiveInfinity);
+            Assert.Equal(0.0, nanFwd, 6);
+            Assert.Equal(0.0, nanStrafe, 6);
 
             DriveMode cur = DriveMode.SwerveField;
             cur = DriveModeUtil.CycleNext(cur);
@@ -44,6 +48,46 @@ namespace FrcSim.Tests
             Assert.Equal(DriveMode.Tank, cur);
             cur = DriveModeUtil.CycleNext(cur);
             Assert.Equal(DriveMode.SwerveField, cur);
+        }
+
+        [Fact]
+        public void ArcadeAndTankKinematics_NaNAndInfinityInputs_AreSafelyGuarded()
+        {
+            DifferentialSwerveResult arcadeNan = ArcadeAndTankKinematics.ComputeArcade(double.NaN, double.PositiveInfinity, 4.8);
+            Assert.False(double.IsNaN(arcadeNan.LeftSpeedMps));
+            Assert.False(double.IsNaN(arcadeNan.RightSpeedMps));
+            Assert.Equal(-4.8, arcadeNan.LeftSpeedMps, 6);
+            Assert.Equal(4.8, arcadeNan.RightSpeedMps, 6);
+
+            DifferentialSwerveResult tankNan = ArcadeAndTankKinematics.ComputeTank(double.NaN, double.NegativeInfinity, 4.8);
+            Assert.Equal(0.0, tankNan.LeftSpeedMps, 6);
+            Assert.Equal(-4.8, tankNan.RightSpeedMps, 6);
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => ArcadeAndTankKinematics.ComputeArcade(0.5, 0.0, double.NaN));
+            Assert.Throws<ArgumentOutOfRangeException>(() => ArcadeAndTankKinematics.ComputeTank(0.5, 0.5, 4.8, double.PositiveInfinity));
+        }
+
+        [Fact]
+        public void ScoringVisualEventClassifier_OnlyMatchesActualScoringEvents()
+        {
+            Assert.True(ScoringFieldGeometry.TryClassifyScoringVisualEvent("+5 AUTO SPEAKER!", out string cmd1));
+            Assert.Equal(ScoringCommands.ShootSpeaker, cmd1);
+
+            Assert.True(ScoringFieldGeometry.TryClassifyScoringVisualEvent("+2 TELEOP SPEAKER!", out string cmd2));
+            Assert.Equal(ScoringCommands.ShootSpeaker, cmd2);
+
+            Assert.True(ScoringFieldGeometry.TryClassifyScoringVisualEvent("+2 AUTO AMP!", out string cmd3));
+            Assert.Equal(ScoringCommands.ScoreAmp, cmd3);
+
+            Assert.True(ScoringFieldGeometry.TryClassifyScoringVisualEvent("+1 TELEOP AMP!", out string cmd4));
+            Assert.Equal(ScoringCommands.ScoreAmp, cmd4);
+
+            // Must NOT trigger shot visuals on non-scoring status/error messages
+            Assert.False(ScoringFieldGeometry.TryClassifyScoringVisualEvent("OUT OF SPEAKER RANGE", out _));
+            Assert.False(ScoringFieldGeometry.TryClassifyScoringVisualEvent("AMP-SIDE AUTO", out _));
+            Assert.False(ScoringFieldGeometry.TryClassifyScoringVisualEvent("+2 LEAVE BONUS!", out _));
+            Assert.False(ScoringFieldGeometry.TryClassifyScoringVisualEvent("NOTE INTAKED", out _));
+            Assert.False(ScoringFieldGeometry.TryClassifyScoringVisualEvent("", out _));
         }
 
         [Theory]
@@ -351,16 +395,67 @@ namespace FrcSim.Tests
         [Fact]
         public async Task Nt4WebSocketClient_RoundTripsAllMultiDriveAutonAndScoringTopics()
         {
-            using (var server = new MockMatchNt4Server())
+            using (var server = new TestNt4WebSocketServer(async (conn, ct) =>
+            {
+                await Task.Delay(25, ct).ConfigureAwait(false);
+
+                string announceJson = "[" +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/robot/driveMode\",\"id\":101,\"type\":\"string\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/robot/speedProfile\",\"id\":102,\"type\":\"string\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/phase\",\"id\":103,\"type\":\"string\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/timeRemaining\",\"id\":104,\"type\":\"double\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/autonSelected\",\"id\":105,\"type\":\"string\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/autonStep\",\"id\":106,\"type\":\"string\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/hasGamePiece\",\"id\":107,\"type\":\"boolean\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/totalScore\",\"id\":108,\"type\":\"double\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/autoScore\",\"id\":109,\"type\":\"double\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/teleopScore\",\"id\":110,\"type\":\"double\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/speakerCount\",\"id\":111,\"type\":\"double\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/ampCount\",\"id\":112,\"type\":\"double\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/leaveBonus\",\"id\":113,\"type\":\"boolean\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/lastEvent\",\"id\":114,\"type\":\"string\",\"properties\":{}}}," +
+                    "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/lastEventSeq\",\"id\":115,\"type\":\"double\",\"properties\":{}}}" +
+                    "]";
+
+                await conn.SendTextAsync(announceJson, ct).ConfigureAwait(false);
+
+                using (var batch = new System.IO.MemoryStream(512))
+                {
+                    void Add(int id, Nt4TypeCode tc, object val)
+                    {
+                        byte[] f = Nt4Protocol.EncodeValueFrame(id, 100000L, tc, val);
+                        batch.Write(f, 0, f.Length);
+                    }
+
+                    Add(101, Nt4TypeCode.String, "tank");
+                    Add(102, Nt4TypeCode.String, "turbo");
+                    Add(103, Nt4TypeCode.String, "AUTON");
+                    Add(104, Nt4TypeCode.Double, 8.5);
+                    Add(105, Nt4TypeCode.String, "two-piece-center");
+                    Add(106, Nt4TypeCode.String, "Exit Across Auto Line");
+                    Add(107, Nt4TypeCode.Boolean, true);
+                    Add(108, Nt4TypeCode.Double, 12.0);
+                    Add(109, Nt4TypeCode.Double, 12.0);
+                    Add(110, Nt4TypeCode.Double, 0.0);
+                    Add(111, Nt4TypeCode.Double, 2.0);
+                    Add(112, Nt4TypeCode.Double, 0.0);
+                    Add(113, Nt4TypeCode.Boolean, true);
+                    Add(114, Nt4TypeCode.String, "+5 AUTO SPEAKER!");
+                    Add(115, Nt4TypeCode.Double, 4.0);
+
+                    await conn.SendBinaryAsync(batch.ToArray(), ct).ConfigureAwait(false);
+                }
+
+                await Task.Delay(System.Threading.Timeout.Infinite, ct).ConfigureAwait(false);
+            }))
             {
                 server.Start();
-                var uri = new Uri($"ws://127.0.0.1:{server.Port}/nt/frc-unity-drive-match-test");
 
-                using (var client = new Nt4WebSocketClient(uri, new[] { Nt4Topics.SimPrefix }, periodicSeconds: 0.02))
+                using (var client = new Nt4WebSocketClient(server.BuildUri("frc-unity-drive-match-test"), new[] { Nt4Topics.SimPrefix }, periodicSeconds: 0.02))
                 {
                     client.Start();
 
-                    bool receivedTelemetry = await WaitUntilAsync(
+                    bool receivedTelemetry = await TestNt4WebSocketServer.WaitUntilAsync(
                         () => client.IsConnected &&
                               client.GetString(Nt4Topics.RobotDriveMode) == "tank" &&
                               client.GetString(Nt4Topics.MatchPhase) == "AUTON" &&
@@ -384,7 +479,6 @@ namespace FrcSim.Tests
                     Assert.Equal("+5 AUTO SPEAKER!", client.GetString(Nt4Topics.ScoringLastEvent));
                     Assert.Equal(4.0, client.GetDouble(Nt4Topics.ScoringLastEventSeq), 2);
 
-                    // Publish all new multi-drive, auton, match, and scoring control topics
                     var matchSeq = new MonotonicSequenceCounter(5000);
                     var scoreSeq = new MonotonicSequenceCounter(6000);
                     double mSeq1 = matchSeq.Next();
@@ -397,12 +491,18 @@ namespace FrcSim.Tests
                     await client.PublishDoubleAsync(Nt4Topics.InputThrottle, 0.65);
                     await client.PublishDoubleAsync(Nt4Topics.InputTurn, -0.35);
                     await client.PublishStringAsync(Nt4Topics.AutonSelected, AutonCatalog.AmpSideAutoId);
-                    await client.PublishStringAsync(Nt4Topics.MatchCommand, MatchCommands.StartMatch);
-                    await client.PublishDoubleAsync(Nt4Topics.MatchCommandSeq, mSeq1);
-                    await client.PublishStringAsync(Nt4Topics.ScoringCommand, ScoringCommands.ShootSpeaker);
-                    await client.PublishDoubleAsync(Nt4Topics.ScoringCommandSeq, sSeq1);
+                    await client.PublishBatchAsync(new[]
+                    {
+                        Nt4PublishItem.String(Nt4Topics.MatchCommand, MatchCommands.StartMatch),
+                        Nt4PublishItem.Double(Nt4Topics.MatchCommandSeq, mSeq1)
+                    });
+                    await client.PublishBatchAsync(new[]
+                    {
+                        Nt4PublishItem.String(Nt4Topics.ScoringCommand, ScoringCommands.ShootSpeaker),
+                        Nt4PublishItem.Double(Nt4Topics.ScoringCommandSeq, sSeq1)
+                    });
 
-                    bool serverReceivedAll = await WaitUntilAsync(
+                    bool serverReceivedAll = await TestNt4WebSocketServer.WaitUntilAsync(
                         () => server.ClientPublishedValues.ContainsKey(Nt4Topics.ControlDriveMode) &&
                               server.ClientPublishedValues.ContainsKey(Nt4Topics.ControlSpeedProfile) &&
                               server.ClientPublishedValues.ContainsKey(Nt4Topics.InputLeftTrack) &&
@@ -450,278 +550,6 @@ namespace FrcSim.Tests
         {
             Assert.InRange(wx, 0.0, AxisConverterCore.FieldLengthMeters);
             Assert.InRange(wy, 0.0, AxisConverterCore.FieldWidthMeters);
-        }
-
-        private static async Task<bool> WaitUntilAsync(Func<bool> predicate, int timeoutMs)
-        {
-            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
-            while (DateTime.UtcNow < deadline)
-            {
-                if (predicate()) return true;
-                await Task.Delay(20).ConfigureAwait(false);
-            }
-            return predicate();
-        }
-
-        private sealed class MockMatchNt4Server : IDisposable
-        {
-            private readonly TcpListener _listener;
-            private readonly CancellationTokenSource _cts = new CancellationTokenSource();
-            private Task _acceptTask;
-
-            public int Port { get; private set; }
-            public ConcurrentDictionary<string, Nt4ValueFrame> ClientPublishedValues { get; } =
-                new ConcurrentDictionary<string, Nt4ValueFrame>(StringComparer.Ordinal);
-
-            private readonly ConcurrentDictionary<int, string> _clientPubUidToName =
-                new ConcurrentDictionary<int, string>();
-
-            public MockMatchNt4Server()
-            {
-                _listener = new TcpListener(IPAddress.Loopback, 0);
-            }
-
-            public void Start()
-            {
-                _listener.Start();
-                Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-                _acceptTask = Task.Run(() => AcceptAndServeAsync(_cts.Token));
-            }
-
-            private async Task AcceptAndServeAsync(CancellationToken ct)
-            {
-                try
-                {
-                    using (TcpClient tcp = await _listener.AcceptTcpClientAsync().ConfigureAwait(false))
-                    using (NetworkStream stream = tcp.GetStream())
-                    {
-                        if (!await PerformHandshakeAsync(stream, ct).ConfigureAwait(false))
-                            return;
-
-                        var writeLock = new SemaphoreSlim(1, 1);
-                        Task readTask = ReadClientFramesAsync(stream, ct);
-                        await Task.Delay(25, ct).ConfigureAwait(false);
-
-                        string announceJson = "[" +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/robot/driveMode\",\"id\":101,\"type\":\"string\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/robot/speedProfile\",\"id\":102,\"type\":\"string\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/phase\",\"id\":103,\"type\":\"string\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/timeRemaining\",\"id\":104,\"type\":\"double\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/autonSelected\",\"id\":105,\"type\":\"string\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/match/autonStep\",\"id\":106,\"type\":\"string\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/hasGamePiece\",\"id\":107,\"type\":\"boolean\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/totalScore\",\"id\":108,\"type\":\"double\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/autoScore\",\"id\":109,\"type\":\"double\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/teleopScore\",\"id\":110,\"type\":\"double\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/speakerCount\",\"id\":111,\"type\":\"double\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/ampCount\",\"id\":112,\"type\":\"double\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/leaveBonus\",\"id\":113,\"type\":\"boolean\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/lastEvent\",\"id\":114,\"type\":\"string\",\"properties\":{}}}," +
-                            "{\"method\":\"announce\",\"params\":{\"name\":\"/sim/scoring/lastEventSeq\",\"id\":115,\"type\":\"double\",\"properties\":{}}}" +
-                            "]";
-
-                        await SendFrameAsync(stream, writeLock, 0x1, Encoding.UTF8.GetBytes(announceJson), ct).ConfigureAwait(false);
-
-                        using (var batch = new MemoryStream(512))
-                        {
-                            void Add(int id, Nt4TypeCode tc, object val)
-                            {
-                                byte[] f = Nt4Protocol.EncodeValueFrame(id, 100000L, tc, val);
-                                batch.Write(f, 0, f.Length);
-                            }
-
-                            Add(101, Nt4TypeCode.String, "tank");
-                            Add(102, Nt4TypeCode.String, "turbo");
-                            Add(103, Nt4TypeCode.String, "AUTON");
-                            Add(104, Nt4TypeCode.Double, 8.5);
-                            Add(105, Nt4TypeCode.String, "two-piece-center");
-                            Add(106, Nt4TypeCode.String, "Exit Across Auto Line");
-                            Add(107, Nt4TypeCode.Boolean, true);
-                            Add(108, Nt4TypeCode.Double, 12.0);
-                            Add(109, Nt4TypeCode.Double, 12.0);
-                            Add(110, Nt4TypeCode.Double, 0.0);
-                            Add(111, Nt4TypeCode.Double, 2.0);
-                            Add(112, Nt4TypeCode.Double, 0.0);
-                            Add(113, Nt4TypeCode.Boolean, true);
-                            Add(114, Nt4TypeCode.String, "+5 AUTO SPEAKER!");
-                            Add(115, Nt4TypeCode.Double, 4.0);
-
-                            await SendFrameAsync(stream, writeLock, 0x2, batch.ToArray(), ct).ConfigureAwait(false);
-                        }
-
-                        await readTask.ConfigureAwait(false);
-                    }
-                }
-                catch { }
-            }
-
-            private static async Task<bool> PerformHandshakeAsync(NetworkStream stream, CancellationToken ct)
-            {
-                var sb = new StringBuilder();
-                byte[] buf = new byte[4096];
-                while (!sb.ToString().Contains("\r\n\r\n"))
-                {
-                    int read = await stream.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false);
-                    if (read <= 0) return false;
-                    sb.Append(Encoding.ASCII.GetString(buf, 0, read));
-                }
-
-                string wsKey = null;
-                foreach (string line in sb.ToString().Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    if (line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
-                        wsKey = line.Substring("Sec-WebSocket-Key:".Length).Trim();
-                }
-                if (string.IsNullOrEmpty(wsKey)) return false;
-
-                string acceptKey;
-                using (var sha1 = SHA1.Create())
-                {
-                    byte[] hash = sha1.ComputeHash(Encoding.ASCII.GetBytes(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
-                    acceptKey = Convert.ToBase64String(hash);
-                }
-
-                string response =
-                    "HTTP/1.1 101 Switching Protocols\r\n" +
-                    "Upgrade: websocket\r\n" +
-                    "Connection: Upgrade\r\n" +
-                    $"Sec-WebSocket-Accept: {acceptKey}\r\n" +
-                    $"Sec-WebSocket-Protocol: {Nt4Protocol.SubprotocolV41}\r\n\r\n";
-
-                byte[] respBytes = Encoding.ASCII.GetBytes(response);
-                await stream.WriteAsync(respBytes, 0, respBytes.Length, ct).ConfigureAwait(false);
-                await stream.FlushAsync(ct).ConfigureAwait(false);
-                return true;
-            }
-
-            private async Task ReadClientFramesAsync(NetworkStream stream, CancellationToken ct)
-            {
-                try
-                {
-                    while (!ct.IsCancellationRequested)
-                    {
-                        byte[] header = new byte[2];
-                        if (!await ReadExactAsync(stream, header, 0, 2, ct).ConfigureAwait(false)) break;
-
-                        int opcode = header[0] & 0x0f;
-                        bool masked = (header[1] & 0x80) != 0;
-                        long payloadLen = header[1] & 0x7f;
-
-                        if (payloadLen == 126)
-                        {
-                            byte[] ext = new byte[2];
-                            if (!await ReadExactAsync(stream, ext, 0, 2, ct).ConfigureAwait(false)) break;
-                            payloadLen = (ext[0] << 8) | ext[1];
-                        }
-                        else if (payloadLen == 127)
-                        {
-                            byte[] ext = new byte[8];
-                            if (!await ReadExactAsync(stream, ext, 0, 8, ct).ConfigureAwait(false)) break;
-                            payloadLen = 0;
-                            for (int i = 0; i < 8; i++) payloadLen = (payloadLen << 8) | ext[i];
-                        }
-
-                        byte[] maskKey = null;
-                        if (masked)
-                        {
-                            maskKey = new byte[4];
-                            if (!await ReadExactAsync(stream, maskKey, 0, 4, ct).ConfigureAwait(false)) break;
-                        }
-
-                        byte[] payload = new byte[payloadLen];
-                        if (payloadLen > 0 && !await ReadExactAsync(stream, payload, 0, (int)payloadLen, ct).ConfigureAwait(false))
-                            break;
-
-                        if (masked && maskKey != null)
-                        {
-                            for (int i = 0; i < payload.Length; i++)
-                                payload[i] ^= maskKey[i % 4];
-                        }
-
-                        if (opcode == 0x8) break;
-
-                        if (opcode == 0x1)
-                        {
-                            string json = Encoding.UTF8.GetString(payload);
-                            var msgs = Nt4Protocol.ParseServerTextMessage(json);
-                            foreach (var m in msgs)
-                            {
-                                if (m.Method == "publish" && !string.IsNullOrEmpty(m.Name))
-                                    _clientPubUidToName[m.PubUid] = m.Name;
-                            }
-                        }
-                        else if (opcode == 0x2)
-                        {
-                            var frames = Nt4Protocol.DecodeValueFrames(payload, 0, payload.Length);
-                            foreach (var f in frames)
-                            {
-                                if (_clientPubUidToName.TryGetValue(f.TopicId, out string name))
-                                {
-                                    ClientPublishedValues[name] = f;
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            private static async Task SendFrameAsync(NetworkStream stream, SemaphoreSlim writeLock, byte opcode, byte[] payload, CancellationToken ct)
-            {
-                await writeLock.WaitAsync(ct).ConfigureAwait(false);
-                try
-                {
-                    using (var ms = new MemoryStream(payload.Length + 10))
-                    {
-                        ms.WriteByte((byte)(0x80 | (opcode & 0x0f)));
-                        if (payload.Length <= 125)
-                        {
-                            ms.WriteByte((byte)payload.Length);
-                        }
-                        else if (payload.Length <= ushort.MaxValue)
-                        {
-                            ms.WriteByte(126);
-                            ms.WriteByte((byte)(payload.Length >> 8));
-                            ms.WriteByte((byte)(payload.Length & 0xff));
-                        }
-                        else
-                        {
-                            ms.WriteByte(127);
-                            ulong len = (ulong)payload.Length;
-                            for (int i = 7; i >= 0; i--)
-                                ms.WriteByte((byte)((len >> (i * 8)) & 0xff));
-                        }
-                        ms.Write(payload, 0, payload.Length);
-                        byte[] frame = ms.ToArray();
-                        await stream.WriteAsync(frame, 0, frame.Length, ct).ConfigureAwait(false);
-                        await stream.FlushAsync(ct).ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    writeLock.Release();
-                }
-            }
-
-            private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int offset, int count, CancellationToken ct)
-            {
-                int total = 0;
-                while (total < count)
-                {
-                    int n = await stream.ReadAsync(buffer, offset + total, count - total, ct).ConfigureAwait(false);
-                    if (n <= 0) return false;
-                    total += n;
-                }
-                return true;
-            }
-
-            public void Dispose()
-            {
-                try { _cts.Cancel(); } catch { }
-                try { _listener.Stop(); } catch { }
-                try { _acceptTask?.Wait(500); } catch { }
-                _cts.Dispose();
-            }
         }
     }
 }

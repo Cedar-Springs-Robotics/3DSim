@@ -18,16 +18,31 @@ import { chromium } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const WEB_URL = process.env.WEB_URL || 'http://127.0.0.1:5173';
-const REPO_ROOT = '/Users/brent/Projects/FRC-SIM';
+const VERIFY_ONLY = process.argv.includes('--verify-only') || process.env.QA_VERIFY_ONLY === '1';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MEDIA_DIR = path.join(REPO_ROOT, 'docs', 'media');
 const RAW_VIDEO_DIR = path.join(REPO_ROOT, 'qa', 'videos-raw');
 const KEYFRAME_DIR = path.join(REPO_ROOT, 'qa', 'keyframes');
 
-fs.mkdirSync(MEDIA_DIR, { recursive: true });
-fs.mkdirSync(RAW_VIDEO_DIR, { recursive: true });
-fs.mkdirSync(KEYFRAME_DIR, { recursive: true });
+if (!VERIFY_ONLY) {
+  fs.mkdirSync(MEDIA_DIR, { recursive: true });
+  fs.mkdirSync(RAW_VIDEO_DIR, { recursive: true });
+  fs.mkdirSync(KEYFRAME_DIR, { recursive: true });
+}
+
+function cleanupTempDirs() {
+  if (process.env.QA_KEEP_TEMP === '1') return;
+  for (const dir of [RAW_VIDEO_DIR, KEYFRAME_DIR]) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -52,18 +67,28 @@ function absZeroDegErr(deg) {
   return Math.abs(wrapDeg(deg));
 }
 
+function getChromeArgs() {
+  const angleArgs =
+    process.platform === 'darwin'
+      ? ['--use-gl=angle', '--use-angle=metal']
+      : ['--use-gl=angle', '--use-angle=swiftshader'];
+  return [
+    ...angleArgs,
+    '--enable-webgl',
+    '--ignore-gpu-blocklist',
+    '--autoplay-policy=no-user-gesture-required',
+  ];
+}
+
 function launchChrome() {
-  return chromium.launch({
-    channel: 'chrome',
+  const launchOpts = {
     headless: true,
-    args: [
-      '--use-gl=angle',
-      '--use-angle=metal',
-      '--enable-webgl',
-      '--ignore-gpu-blocklist',
-      '--autoplay-policy=no-user-gesture-required',
-    ],
-  });
+    args: getChromeArgs(),
+  };
+  if (process.platform === 'darwin' || process.env.QA_CHROME_CHANNEL) {
+    launchOpts.channel = process.env.QA_CHROME_CHANNEL || 'chrome';
+  }
+  return chromium.launch(launchOpts);
 }
 
 function attachStrictErrorListeners(page, label, errors) {
@@ -99,6 +124,7 @@ async function waitForLiveSim(page) {
     null,
     { timeout: 20000 }
   );
+  await page.evaluate(() => window.__FRC_SIM__?.dismissOnboarding?.());
   await sleep(600);
   await page.mouse.click(640, 360);
 }
@@ -435,10 +461,10 @@ async function runVerificationAndScreenshots(browser, errors, report) {
 
     if (!tankShotTaken && i === 4) {
       // Mid-spin with 0°-locked differential wheels visible + Match/Drive panel open!
-      await page.screenshot({ path: path.join(MEDIA_DIR, '11-drive-modes-tank-arcade.png') });
+      if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '11-drive-modes-tank-arcade.png') });
       tankShotTaken = true;
       console.log(
-        `[qa] Captured 11-drive-modes-tank-arcade.png (FL=${speeds[0].toFixed(1)}, FR=${speeds[1].toFixed(1)} m/s, angles=${angles.map((a) => a.toFixed(1)).join(',')})`
+        `[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 11-drive-modes-tank-arcade.png (FL=${speeds[0].toFixed(1)}, FR=${speeds[1].toFixed(1)} m/s, angles=${angles.map((a) => a.toFixed(1)).join(',')})`
       );
     }
     await sleep(80);
@@ -450,8 +476,9 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   const tankDrift = Math.hypot(tankEnd.x - tankStart.x, tankEnd.y - tankStart.y);
   assert(tankShotTaken, 'Failed to capture 11-drive-modes-tank-arcade.png');
   assert(tankMaxSteerErr < 2.0, `Tank mode steer angles exceeded 2°: maxErr=${tankMaxSteerErr.toFixed(2)}°`);
+  // Standard profile caps differential spin omega at 5.5 rad/s -> max |vTrack| = 0.5 * 5.5 * 0.698 = 1.92 m/s
   assert(
-    tankBestLeftMps > 2.0 && tankBestRightMps < -2.0,
+    tankBestLeftMps > 1.5 && tankBestRightMps < -1.5,
     `Tank differential speeds invalid: vL=${tankBestLeftMps.toFixed(2)}, vR=${tankBestRightMps.toFixed(2)}`
   );
   assert(
@@ -571,10 +598,10 @@ async function runVerificationAndScreenshots(browser, errors, report) {
       sawSecondIntake = true;
       // Capture right as the robot drives back carrying the 2nd orange Note toward the glowing Blue Speaker (unobstructed!)
       if (!autonShotCaptured && st.telemetry.x < 3.15 && maxWheelSpd > 1.0) {
-        await page.screenshot({ path: path.join(MEDIA_DIR, '12-auton-two-piece-scoring.png') });
+        if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '12-auton-two-piece-scoring.png') });
         autonShotCaptured = true;
         console.log(
-          `[qa] Captured 12-auton-two-piece-scoring.png (phase=${ms.phase}, t=${ms.timeRemaining.toFixed(1)}s, score=${ms.totalScore}, spk=${ms.speakerCount}, carryingNote=true, x=${st.telemetry.x.toFixed(2)})`
+          `[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 12-auton-two-piece-scoring.png (phase=${ms.phase}, t=${ms.timeRemaining.toFixed(1)}s, score=${ms.totalScore}, spk=${ms.speakerCount}, carryingNote=true, x=${st.telemetry.x.toFixed(2)})`
         );
       }
     }
@@ -583,7 +610,7 @@ async function runVerificationAndScreenshots(browser, errors, report) {
         sawSecondShot = true;
         if (!autonShotCaptured) {
           await sleep(160);
-          await page.screenshot({ path: path.join(MEDIA_DIR, '12-auton-two-piece-scoring.png') });
+          if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '12-auton-two-piece-scoring.png') });
           autonShotCaptured = true;
         }
       }
@@ -716,7 +743,7 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   // Press C to Score Amp (+1), capture Screenshot 13 right during the 3D flying Note arc & toast!
   await page.keyboard.press('KeyC');
   await sleep(210);
-  await page.screenshot({ path: path.join(MEDIA_DIR, '13-speaker-amp-match-score.png') });
+  if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '13-speaker-amp-match-score.png') });
   await sleep(290);
 
   const afterAmp = await getMatchState(page);
@@ -837,14 +864,20 @@ async function main() {
   const errors = [];
   const report = {
     webUrl: WEB_URL,
+    verifyOnly: VERIFY_ONLY,
     consoleOrPageErrors: errors,
   };
   const browser = await launchChrome();
   try {
     await runVerificationAndScreenshots(browser, errors, report);
-    await recordAutonAndScoringDemoVideo(browser, errors, report);
+    if (!VERIFY_ONLY) {
+      await recordAutonAndScoringDemoVideo(browser, errors, report);
+    } else {
+      console.log('\n[qa] --verify-only enabled: skipping video re-encoding & media overwrites.');
+    }
   } finally {
     await browser.close();
+    cleanupTempDirs();
   }
 
   console.log('\n=== QA AUTON & DRIVE REPORT ===');

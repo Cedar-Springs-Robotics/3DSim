@@ -1,11 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildPublishMessage,
   buildSubscribeMessage,
+  computeReconnectDelayMs,
   decodeNt4BinaryFrames,
   encodeNt4BinaryFrame,
   NT4_TYPE_CODE,
   Nt4Client,
+  resolveWebSocketUrl,
   validateNt4Url,
 } from '../src/core/nt4Client';
 import { LocalSwerveSim } from '../src/core/localSwerveSim';
@@ -162,7 +164,7 @@ describe('NT4 v4.1 protocol codec & client', () => {
     expect(second).toBeGreaterThan(first);
   });
 
-  it('validates user-entered NT4 WebSocket URLs and rejects invalid protocols or empty inputs', () => {
+  it('validates user-entered NT4 WebSocket URLs and relative /nt/ reverse-proxy paths', () => {
     expect(validateNt4Url('  ws://127.0.0.1:5810/nt/frc-web-sim  ')).toEqual({
       valid: true,
       normalized: 'ws://127.0.0.1:5810/nt/frc-web-sim',
@@ -171,10 +173,105 @@ describe('NT4 v4.1 protocol codec & client', () => {
       valid: true,
       normalized: 'wss://example.com:5810/nt/sim',
     });
+    expect(validateNt4Url('/nt/frc-web-sim')).toEqual({
+      valid: true,
+      normalized: '/nt/frc-web-sim',
+    });
     expect(validateNt4Url('').valid).toBe(false);
     expect(validateNt4Url('   ').valid).toBe(false);
+    expect(validateNt4Url('//evil.example/nt/sim').valid).toBe(false);
     expect(validateNt4Url('not-a-valid-url').valid).toBe(false);
     expect(validateNt4Url('http://127.0.0.1:5810/nt/sim').valid).toBe(false);
     expect(validateNt4Url('https://127.0.0.1:5810/nt/sim').valid).toBe(false);
+
+    // Relative /nt/ path resolves cleanly against window.location
+    expect(
+      resolveWebSocketUrl('/nt/frc-web-sim', { protocol: 'http:', host: '192.168.1.42:8080' }),
+    ).toBe('ws://192.168.1.42:8080/nt/frc-web-sim');
+    expect(
+      resolveWebSocketUrl('/nt/frc-web-sim', { protocol: 'https:', host: 'sim.team9721.org' }),
+    ).toBe('wss://sim.team9721.org/nt/frc-web-sim');
+  });
+
+  it('prevents RTT timestamp sync trap: returns 0 before sync, then monotonic synced server timestamps', () => {
+    const client = new Nt4Client('ws://127.0.0.1:5810/nt/test');
+
+    // Before RTT sync completes, timestamp MUST be 0 (NT4 server-now), NOT Date.now()*1000!
+    expect(client.getServerTimestampUs()).toBe(0);
+    expect(client.getServerTimestampUs()).toBe(0);
+
+    // Malformed non-finite RTT sync reply must be ignored
+    client.handleBinaryFrame(
+      encodeNt4BinaryFrame({
+        topicId: -1,
+        timestampUs: 0,
+        typeCode: NT4_TYPE_CODE.string,
+        value: 'not-a-number',
+      }),
+    );
+    expect(client.getServerTimestampUs()).toBe(0);
+
+    // Valid RTT sync reply (e.g. server uptime = 5_000_000 us, much smaller than epoch!)
+    const clientNowUs = Math.round(performance.now() * 1000);
+    client.handleBinaryFrame(
+      encodeNt4BinaryFrame({
+        topicId: -1,
+        timestampUs: 5_000_000,
+        typeCode: NT4_TYPE_CODE.int,
+        value: Math.max(0, clientNowUs - 2000),
+      }),
+    );
+
+    const ts1 = client.getServerTimestampUs();
+    const ts2 = client.getServerTimestampUs();
+    // Must stay near server's ~5_000_000 us clock (NOT stuck at 1.7e15 epoch!)
+    expect(ts1).toBeGreaterThan(4_500_000);
+    expect(ts1).toBeLessThan(10_000_000);
+    expect(ts2).toBeGreaterThan(ts1);
+  });
+
+  it('computes exponential backoff with jitter capped at 15s (1.5s -> 3s -> 6s -> 12s -> 15s)', () => {
+    // Midpoint rng=0.5 => exact jitter factor 1.0
+    expect(computeReconnectDelayMs(0, () => 0.5)).toBe(1500);
+    expect(computeReconnectDelayMs(1, () => 0.5)).toBe(3000);
+    expect(computeReconnectDelayMs(2, () => 0.5)).toBe(6000);
+    expect(computeReconnectDelayMs(3, () => 0.5)).toBe(12000);
+    expect(computeReconnectDelayMs(4, () => 0.5)).toBe(15000);
+    expect(computeReconnectDelayMs(8, () => 1.0)).toBeLessThanOrEqual(15000);
+    expect(computeReconnectDelayMs(0, () => 0.0)).toBeGreaterThanOrEqual(1200);
+  });
+
+  it('clears topicValues on unannounce and guards MessagePack int encoding against NaN and negative int64s', () => {
+    const client = new Nt4Client('ws://127.0.0.1:5810/nt/test');
+    client.handleTextFrame(
+      JSON.stringify([{ method: 'announce', params: { name: '/sim/robot/x', id: 7, type: 'double' } }]),
+    );
+    client.handleBinaryFrame(
+      encodeNt4BinaryFrame({ topicId: 7, timestampUs: 1000, typeCode: NT4_TYPE_CODE.double, value: 9.25 }),
+    );
+    expect(client.getNumber('/sim/robot/x', 0)).toBeCloseTo(9.25, 5);
+
+    client.handleTextFrame(JSON.stringify([{ method: 'unannounce', params: { id: 7 } }]));
+    expect(client.getNumber('/sim/robot/x', -1)).toBe(-1);
+
+    // NaN int value encodes safely as 0; large negative int64 round-trips cleanly
+    const nanFrame = decodeNt4BinaryFrames(
+      encodeNt4BinaryFrame({ topicId: 1, timestampUs: Number.NaN, typeCode: NT4_TYPE_CODE.int, value: Number.NaN }),
+    );
+    expect(nanFrame[0].timestampUs).toBe(0);
+    expect(nanFrame[0].value).toBe(0);
+
+    const negInt64 = -5_000_000_000;
+    const negFrame = decodeNt4BinaryFrames(
+      encodeNt4BinaryFrame({ topicId: 1, timestampUs: 10, typeCode: NT4_TYPE_CODE.int, value: negInt64 }),
+    );
+    expect(negFrame[0].value).toBe(negInt64);
+
+    // onStatusChange listener registration & unsubscribe works cleanly
+    const listener = vi.fn();
+    const unsub = client.onStatusChange(listener);
+    unsub();
+    client.dispose();
+    expect(listener).not.toHaveBeenCalled();
   });
 });

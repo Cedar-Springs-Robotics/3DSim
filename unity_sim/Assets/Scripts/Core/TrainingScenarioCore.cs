@@ -158,10 +158,13 @@ namespace FrcSim.Core
 
     public sealed class PatrollingDefenderDef
     {
+        public const double DefaultPeriodSec = 5.2;
+
         public double Wx { get; }
         public double MinWy { get; }
         public double MaxWy { get; }
         public double SpeedRadPerSec { get; }
+        public double PeriodSec => SpeedRadPerSec > 0.0 ? (2.0 * Math.PI) / SpeedRadPerSec : DefaultPeriodSec;
         public double PhaseRad { get; }
         public double CollisionRadiusMeters { get; }
 
@@ -169,15 +172,17 @@ namespace FrcSim.Core
             double wx,
             double minWy,
             double maxWy,
-            double speedRadPerSec = 1.35,
+            double speedRadPerSec = (2.0 * Math.PI) / DefaultPeriodSec,
             double phaseRad = 0.0,
-            double collisionRadiusMeters = 0.45)
+            double collisionRadiusMeters = 0.43)
         {
             Wx = wx;
             MinWy = minWy;
             MaxWy = maxWy;
-            SpeedRadPerSec = speedRadPerSec;
-            PhaseRad = phaseRad;
+            SpeedRadPerSec = (double.IsNaN(speedRadPerSec) || double.IsInfinity(speedRadPerSec) || speedRadPerSec <= 0.0)
+                ? (2.0 * Math.PI) / DefaultPeriodSec
+                : speedRadPerSec;
+            PhaseRad = (double.IsNaN(phaseRad) || double.IsInfinity(phaseRad)) ? 0.0 : phaseRad;
             CollisionRadiusMeters = collisionRadiusMeters;
         }
 
@@ -244,6 +249,7 @@ namespace FrcSim.Core
 
         public TrainingMedal Grade(double totalSec)
         {
+            if (double.IsNaN(totalSec) || double.IsInfinity(totalSec)) return TrainingMedal.None;
             if (totalSec <= GoldMaxSec) return TrainingMedal.Gold;
             if (totalSec <= SilverMaxSec) return TrainingMedal.Silver;
             if (totalSec <= BronzeMaxSec) return TrainingMedal.Bronze;
@@ -524,27 +530,27 @@ namespace FrcSim.Core
                 name: "Figure-8 Swerve Slalom",
                 difficulty: TrainingDifficulty.Beginner,
                 skillFocus: "Swerve Cornering & Flow",
-                description: "Weave smoothly through 8 Figure-8 gates around two central pylons without clipping a cone.",
+                description: "Weave a clean Figure-8 through 8 sequential gates around two midfield pylons without clipping either cone.",
                 startPose: new WpiPose2D(2.5, 4.115, 0.0),
                 recommendedCameraIndex: 4, // Key 5: Blue Station 2
                 recommendedPhysicsMode: SimInteractionMode.VisualOnly,
                 forceFieldRelative: null,
                 checkpoints: new[]
                 {
-                    new CheckpointGateDef(5.5, 6.25, 1.05, 0.0, "Gate 1: West Pylon North"),
-                    new CheckpointGateDef(8.23, 4.115, 1.05, -38.0, "Gate 2: Midfield Crossing SE"),
-                    new CheckpointGateDef(11.0, 1.98, 1.05, 0.0, "Gate 3: East Pylon South"),
-                    new CheckpointGateDef(13.4, 4.115, 1.05, 90.0, "Gate 4: Far East Apex"),
-                    new CheckpointGateDef(11.0, 6.25, 1.05, 180.0, "Gate 5: East Pylon North"),
-                    new CheckpointGateDef(8.23, 4.115, 1.05, -142.0, "Gate 6: Midfield Crossing SW"),
-                    new CheckpointGateDef(5.5, 1.98, 1.05, 180.0, "Gate 7: West Pylon South"),
-                    new CheckpointGateDef(2.8, 4.115, 1.05, 90.0, "Gate 8: Blue Wing Finish")
+                    new CheckpointGateDef(4.2, 5.45, 0.78, 25.0, "Blue Upper Entry"),
+                    new CheckpointGateDef(6.8, 5.45, 0.78, -35.0, "Blue Upper Exit"),
+                    new CheckpointGateDef(8.23, 4.115, 0.78, -42.0, "Midfield Cross (South)"),
+                    new CheckpointGateDef(9.7, 2.75, 0.78, 20.0, "Red Lower Entry"),
+                    new CheckpointGateDef(12.6, 4.115, 0.78, 90.0, "Red Far Apex"),
+                    new CheckpointGateDef(9.7, 5.45, 0.78, -145.0, "Red Upper Exit"),
+                    new CheckpointGateDef(8.23, 4.115, 0.78, -148.0, "Midfield Cross (Return)"),
+                    new CheckpointGateDef(4.2, 2.75, 0.78, 145.0, "Blue Lower Finish")
                 },
                 dockZones: Array.Empty<DockZoneDef>(),
                 cones: new[]
                 {
-                    new ObstacleConeDef(5.5, 4.115, 0.24),
-                    new ObstacleConeDef(11.0, 4.115, 0.24)
+                    new ObstacleConeDef(5.5, 4.115, 0.2),
+                    new ObstacleConeDef(11.0, 4.115, 0.2)
                 },
                 defenders: Array.Empty<PatrollingDefenderDef>(),
                 targetPieces: Array.Empty<WpiPoint2D>(),
@@ -553,7 +559,7 @@ namespace FrcSim.Core
                 obstaclePenaltySec: 2.0,
                 penaltyCooldownSec: 1.2,
                 medals: new MedalThresholds(18.0, 26.0, 40.0),
-                coachingTip: "Blend translation and gentle strafe around both pylons. Avoid pylon contact (+2.0s)."
+                coachingTip: "Feather WASD smoothly through turns — clipping a pylon adds +2.0s!"
             );
         }
 
@@ -572,10 +578,10 @@ namespace FrcSim.Core
                 checkpoints: Array.Empty<CheckpointGateDef>(),
                 dockZones: new[]
                 {
-                    new DockZoneDef(4.6, 5.8, 90.0, 0.35, 14.0, 0.35, 0.75, "Dock 1: North Station (90 deg)"),
-                    new DockZoneDef(8.23, 4.115, 0.0, 0.35, 14.0, 0.35, 0.75, "Dock 2: Midfield Center (0 deg)"),
-                    new DockZoneDef(11.8, 2.4, -90.0, 0.35, 14.0, 0.35, 0.75, "Dock 3: South Station (-90 deg)"),
-                    new DockZoneDef(1.4, 4.115, 180.0, 0.35, 14.0, 0.35, 0.75, "Dock 4: Blue Feeder Wall (180 deg)")
+                    new DockZoneDef(4.6, 5.8, 90.0, 0.35, 14.0, 0.35, 0.75, "North Station"),
+                    new DockZoneDef(8.23, 4.115, 0.0, 0.35, 14.0, 0.35, 0.75, "Midfield Center"),
+                    new DockZoneDef(11.8, 2.4, -90.0, 0.35, 14.0, 0.35, 0.75, "South Station"),
+                    new DockZoneDef(1.4, 4.115, 180.0, 0.35, 14.0, 0.35, 0.75, "Blue Feeder Wall")
                 },
                 cones: Array.Empty<ObstacleConeDef>(),
                 defenders: Array.Empty<PatrollingDefenderDef>(),
@@ -585,7 +591,7 @@ namespace FrcSim.Core
                 obstaclePenaltySec: 0.0,
                 penaltyCooldownSec: 1.2,
                 medals: new MedalThresholds(20.0, 30.0, 45.0),
-                coachingTip: "Hold Shift for 40% precision speed, match the pad chevron heading, and come to a clean stop."
+                coachingTip: "Hold Shift for 35% Precision Mode — match the green chevron and stop steady for 0.75s!"
             );
         }
 
@@ -600,10 +606,10 @@ namespace FrcSim.Core
             for (int i = 0; i < anglesDeg.Length; i++)
             {
                 double rad = anglesDeg[i] * (Math.PI / 180.0);
-                double gx = centerX + (orbitRadius * Math.Cos(rad));
-                double gy = centerY + (orbitRadius * Math.Sin(rad));
+                double gx = Math.Round(centerX + (orbitRadius * Math.Cos(rad)), 3);
+                double gy = Math.Round(centerY + (orbitRadius * Math.Sin(rad)), 3);
                 double tangentDeg = AxisConverterCore.NormalizeAngleDegrees(anglesDeg[i] - 90.0);
-                gates[i] = new CheckpointGateDef(gx, gy, 1.05, tangentDeg, $"Orbit Gate {i + 1}/6");
+                gates[i] = new CheckpointGateDef(gx, gy, 0.78, tangentDeg, $"Orbit Gate {i + 1}");
             }
 
             return new TrainingScenarioDef(
@@ -611,7 +617,7 @@ namespace FrcSim.Core
                 name: "Field-Relative Orbit & Pirouette",
                 difficulty: TrainingDifficulty.Intermediate,
                 skillFocus: "Field-Relative Mastery",
-                description: "Orbit the central pylon through 6 gates on a 2.8 m ring while accumulating >=360 deg of yaw spin.",
+                description: "Orbit the central pylon through 6 checkpoints while continuously spinning at least 360 deg in Field-Relative mode.",
                 startPose: new WpiPose2D(5.43, 4.115, 0.0),
                 recommendedCameraIndex: 4, // Key 5: Blue Station 2
                 recommendedPhysicsMode: SimInteractionMode.VisualOnly,
@@ -620,7 +626,7 @@ namespace FrcSim.Core
                 dockZones: Array.Empty<DockZoneDef>(),
                 cones: new[]
                 {
-                    new ObstacleConeDef(centerX, centerY, 0.28)
+                    new ObstacleConeDef(centerX, centerY, 0.22)
                 },
                 defenders: Array.Empty<PatrollingDefenderDef>(),
                 targetPieces: Array.Empty<WpiPoint2D>(),
@@ -629,7 +635,7 @@ namespace FrcSim.Core
                 obstaclePenaltySec: 2.0,
                 penaltyCooldownSec: 1.2,
                 medals: new MedalThresholds(16.0, 24.0, 36.0),
-                coachingTip: "Field-Relative is ON: steer your orbit in field directions while holding Q or E to pirouette!"
+                coachingTip: "Hold Q or E while steering WASD around the circle — Field-Relative keeps translation locked!"
             );
         }
 
@@ -666,37 +672,40 @@ namespace FrcSim.Core
 
         private static TrainingScenarioDef BuildDefenseGauntlet()
         {
+            const double defenderPeriodSec = 5.2;
+            const double defenderOmega = (2.0 * Math.PI) / defenderPeriodSec;
+
             return new TrainingScenarioDef(
                 id: DefenseGauntletId,
                 name: "Defense Evasion Gauntlet",
                 difficulty: TrainingDifficulty.Advanced,
                 skillFocus: "Match Awareness & Evasion",
-                description: "Thread 6 gates past 4 cones and 2 patrolling Red defender robots without drawing a +3.0 s foul.",
+                description: "Race Blue Wing -> Red Wing -> Blue Wing past 4 cones and 2 patrolling Red-bumper Defender robots without fouls.",
                 startPose: new WpiPose2D(1.6, 4.115, 0.0),
                 recommendedCameraIndex: 4, // Key 5: Blue Station 2
                 recommendedPhysicsMode: SimInteractionMode.PhysicsInteraction,
                 forceFieldRelative: null,
                 checkpoints: new[]
                 {
-                    new CheckpointGateDef(4.2, 4.115, 1.05, 0.0, "Gate 1: Blue Wing Split"),
-                    new CheckpointGateDef(8.5, 6.2, 1.05, 0.0, "Gate 2: Midfield North Lane"),
-                    new CheckpointGateDef(13.8, 5.8, 1.05, -90.0, "Gate 3: Red Wing North"),
-                    new CheckpointGateDef(13.8, 2.4, 1.05, 180.0, "Gate 4: Red Wing South"),
-                    new CheckpointGateDef(8.5, 2.0, 1.05, 180.0, "Gate 5: Midfield South Return"),
-                    new CheckpointGateDef(2.4, 4.115, 1.05, 180.0, "Gate 6: Blue Wing Finish")
+                    new CheckpointGateDef(4.5, 4.115, 0.8, 0.0, "Blue Wing Entry"),
+                    new CheckpointGateDef(8.5, 4.115, 0.8, 0.0, "Midfield Breach"),
+                    new CheckpointGateDef(13.2, 5.6, 0.8, -90.0, "Red Wing North"),
+                    new CheckpointGateDef(13.2, 2.6, 0.8, 180.0, "Red Wing South"),
+                    new CheckpointGateDef(8.5, 4.115, 0.8, 180.0, "Midfield Return"),
+                    new CheckpointGateDef(2.2, 4.115, 0.8, 180.0, "Blue Home Finish")
                 },
                 dockZones: Array.Empty<DockZoneDef>(),
                 cones: new[]
                 {
-                    new ObstacleConeDef(4.2, 2.6, 0.24),
-                    new ObstacleConeDef(4.2, 5.6, 0.24),
-                    new ObstacleConeDef(8.5, 4.115, 0.24),
-                    new ObstacleConeDef(12.6, 4.115, 0.24)
+                    new ObstacleConeDef(3.9, 5.3, 0.18),
+                    new ObstacleConeDef(3.9, 2.9, 0.18),
+                    new ObstacleConeDef(8.5, 5.5, 0.18),
+                    new ObstacleConeDef(8.5, 2.7, 0.18)
                 },
                 defenders: new[]
                 {
-                    new PatrollingDefenderDef(6.4, 1.8, 6.4, speedRadPerSec: 1.35, phaseRad: 0.0, collisionRadiusMeters: 0.45),
-                    new PatrollingDefenderDef(10.6, 1.8, 6.4, speedRadPerSec: 1.35, phaseRad: Math.PI, collisionRadiusMeters: 0.45)
+                    new PatrollingDefenderDef(6.4, 1.8, 6.4, speedRadPerSec: defenderOmega, phaseRad: 0.0, collisionRadiusMeters: 0.43),
+                    new PatrollingDefenderDef(10.6, 1.8, 6.4, speedRadPerSec: defenderOmega, phaseRad: Math.PI, collisionRadiusMeters: 0.43)
                 },
                 targetPieces: Array.Empty<WpiPoint2D>(),
                 scoringZone: null,
@@ -704,7 +713,7 @@ namespace FrcSim.Core
                 obstaclePenaltySec: 3.0,
                 penaltyCooldownSec: 1.5,
                 medals: new MedalThresholds(22.0, 32.0, 48.0),
-                coachingTip: "Read the defenders' patrol rhythm and juke behind them. Any contact costs +3.0 s!"
+                coachingTip: "Read the Red Defender patrol lanes and shoot the gap — contact costs a +3.0s foul!"
             );
         }
 
@@ -715,28 +724,28 @@ namespace FrcSim.Core
                 name: "Far-Side Driver Station Challenge",
                 difficulty: TrainingDifficulty.Advanced,
                 skillFocus: "Real Competition POV",
-                description: "Drive from Red Station 1 across the full 16.46 m field through 4 gates and nail the final precision dock.",
+                description: "Drive from the far Red Station 1 perspective across midfield cones through 4 gates and finish with a precision dock.",
                 startPose: new WpiPose2D(2.2, 1.8, 0.0),
                 recommendedCameraIndex: 0, // Key 1: Red Station 1 (far end!)
                 recommendedPhysicsMode: SimInteractionMode.VisualOnly,
                 forceFieldRelative: null,
                 checkpoints: new[]
                 {
-                    new CheckpointGateDef(4.8, 4.115, 1.05, 0.0, "Gate 1: Blue Wing Entry"),
-                    new CheckpointGateDef(8.23, 6.2, 1.05, 0.0, "Gate 2: Far Midfield North"),
-                    new CheckpointGateDef(8.23, 2.0, 1.05, -90.0, "Gate 3: Far Midfield South"),
-                    new CheckpointGateDef(12.2, 4.115, 1.05, 45.0, "Gate 4: Red Wing Approach")
+                    new CheckpointGateDef(5.2, 3.6, 0.8, 0.0, "Blue Wing Approach"),
+                    new CheckpointGateDef(8.23, 1.8, 0.8, 90.0, "Midfield South"),
+                    new CheckpointGateDef(8.23, 6.4, 0.8, 0.0, "Midfield North"),
+                    new CheckpointGateDef(11.8, 4.115, 0.8, 45.0, "Red Wing Entry")
                 },
                 dockZones: new[]
                 {
-                    new DockZoneDef(13.8, 6.4, 0.0, 0.38, 15.0, 0.35, 0.60, "Final Dock: Red Far Corner (0 deg)")
+                    new DockZoneDef(13.8, 6.4, 0.0, 0.38, 15.0, 0.35, 0.60, "Far Red Corner Dock")
                 },
                 cones: new[]
                 {
-                    new ObstacleConeDef(6.2, 3.0, 0.24),
-                    new ObstacleConeDef(6.2, 5.4, 0.24),
-                    new ObstacleConeDef(10.2, 2.8, 0.24),
-                    new ObstacleConeDef(10.2, 5.4, 0.24)
+                    new ObstacleConeDef(7.2, 2.4, 0.18),
+                    new ObstacleConeDef(7.2, 5.8, 0.18),
+                    new ObstacleConeDef(9.4, 3.3, 0.18),
+                    new ObstacleConeDef(9.4, 5.0, 0.18)
                 },
                 defenders: Array.Empty<PatrollingDefenderDef>(),
                 targetPieces: Array.Empty<WpiPoint2D>(),
@@ -745,7 +754,7 @@ namespace FrcSim.Core
                 obstaclePenaltySec: 2.0,
                 penaltyCooldownSec: 1.2,
                 medals: new MedalThresholds(24.0, 35.0, 50.0),
-                coachingTip: "Driving from Red Station 1 (far end): press R anytime for Robot-Mounted POV, then nail the final dock!"
+                coachingTip: "Driving from far Red Station 1! Press R anytime for Robot-Mounted POV behind trusses."
             );
         }
     }
@@ -760,13 +769,15 @@ namespace FrcSim.Core
 
         private readonly Dictionary<string, double> m_personalBests =
             new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, double> m_obstacleCooldowns =
+            new Dictionary<string, double>(StringComparer.Ordinal);
+        private readonly List<string> m_cooldownKeyBuffer = new List<string>();
 
         private TrainingScenarioDef m_activeScenario;
         private TrainingScenarioStatus m_status = TrainingScenarioStatus.Idle;
         private double m_elapsedSec;
         private double m_penaltySec;
         private int m_penaltyCount;
-        private double m_penaltyCooldownRemaining;
         private int m_checkpointsPassed;
         private int m_docksCompleted;
         private double m_dockHoldSeconds;
@@ -816,7 +827,7 @@ namespace FrcSim.Core
             m_elapsedSec = 0.0;
             m_penaltySec = 0.0;
             m_penaltyCount = 0;
-            m_penaltyCooldownRemaining = 0.0;
+            m_obstacleCooldowns.Clear();
             m_checkpointsPassed = 0;
             m_docksCompleted = 0;
             m_dockHoldSeconds = 0.0;
@@ -849,7 +860,7 @@ namespace FrcSim.Core
             m_elapsedSec = 0.0;
             m_penaltySec = 0.0;
             m_penaltyCount = 0;
-            m_penaltyCooldownRemaining = 0.0;
+            m_obstacleCooldowns.Clear();
             m_checkpointsPassed = 0;
             m_docksCompleted = 0;
             m_dockHoldSeconds = 0.0;
@@ -918,15 +929,51 @@ namespace FrcSim.Core
                 return BuildSnapshot(penaltyTriggeredThisStep: false, objectiveCompletedThisStep: false);
             }
 
-            double dt = dtSeconds > 0.0 ? dtSeconds : 0.0;
+            double dt = (!double.IsNaN(dtSeconds) && !double.IsInfinity(dtSeconds) && dtSeconds > 0.0)
+                ? dtSeconds
+                : 0.0;
             m_elapsedSec += dt;
 
-            if (m_penaltyCooldownRemaining > 0.0)
+            // Tick down per-obstacle penalty cooldowns
+            if (m_obstacleCooldowns.Count > 0 && dt > 0.0)
             {
-                m_penaltyCooldownRemaining = Math.Max(0.0, m_penaltyCooldownRemaining - dt);
+                m_cooldownKeyBuffer.Clear();
+                foreach (string key in m_obstacleCooldowns.Keys)
+                {
+                    m_cooldownKeyBuffer.Add(key);
+                }
+
+                for (int i = 0; i < m_cooldownKeyBuffer.Count; i++)
+                {
+                    string key = m_cooldownKeyBuffer[i];
+                    double remaining = m_obstacleCooldowns[key] - dt;
+                    if (remaining <= 0.0)
+                    {
+                        m_obstacleCooldowns.Remove(key);
+                    }
+                    else
+                    {
+                        m_obstacleCooldowns[key] = remaining;
+                    }
+                }
             }
 
-            // 1. Track cumulative robot yaw rotation (without counting initial spawn jump)
+            // 1. Update animated patrolling defenders
+            UpdateDefenders(m_elapsedSec);
+
+            // Guard against non-finite robot telemetry samples so NaN/Infinity never poisons state
+            bool validRobotSample =
+                !double.IsNaN(robot.Wx) && !double.IsInfinity(robot.Wx) &&
+                !double.IsNaN(robot.Wy) && !double.IsInfinity(robot.Wy) &&
+                !double.IsNaN(robot.HeadingDeg) && !double.IsInfinity(robot.HeadingDeg) &&
+                !double.IsNaN(robot.SpeedMetersPerSec) && !double.IsInfinity(robot.SpeedMetersPerSec);
+
+            if (!validRobotSample)
+            {
+                return BuildSnapshot(penaltyTriggeredThisStep: false, objectiveCompletedThisStep: false);
+            }
+
+            // 2. Track cumulative robot yaw rotation (without counting initial spawn jump)
             if (!m_hasLastHeading)
             {
                 m_hasLastHeading = true;
@@ -939,20 +986,11 @@ namespace FrcSim.Core
                 m_lastHeadingDeg = robot.HeadingDeg;
             }
 
-            // 2. Update animated patrolling defenders
-            UpdateDefenders(m_elapsedSec);
-
-            // 3. Evaluate obstacle / defender contact penalties with cooldown
+            // 3. Evaluate per-obstacle cone & defender contact penalties with independent cooldowns
             bool penaltyTriggered = false;
-            if (m_activeScenario.ObstaclePenaltySec > 0.0 && m_penaltyCooldownRemaining <= 0.0)
+            if (m_activeScenario.ObstaclePenaltySec > 0.0)
             {
-                if (CheckObstacleCollision(robot.Position))
-                {
-                    m_penaltySec += m_activeScenario.ObstaclePenaltySec;
-                    m_penaltyCount++;
-                    m_penaltyCooldownRemaining = m_activeScenario.PenaltyCooldownSec;
-                    penaltyTriggered = true;
-                }
+                penaltyTriggered = EvaluateObstacleCollisions(robot.Position);
             }
 
             // 4. Evaluate scenario-specific objectives
@@ -967,7 +1005,13 @@ namespace FrcSim.Core
                     int count = Math.Min(gamePiecePositions.Count, m_scoredPieceFlags.Length);
                     for (int i = 0; i < count; i++)
                     {
-                        if (!m_scoredPieceFlags[i] && zone.Contains(gamePiecePositions[i]))
+                        WpiPoint2D piecePos = gamePiecePositions[i];
+                        if (double.IsNaN(piecePos.Wx) || double.IsInfinity(piecePos.Wx) ||
+                            double.IsNaN(piecePos.Wy) || double.IsInfinity(piecePos.Wy))
+                        {
+                            continue;
+                        }
+                        if (!m_scoredPieceFlags[i] && zone.Contains(piecePos))
                         {
                             m_scoredPieceFlags[i] = true;
                             m_scoredPieces++;
@@ -1078,28 +1122,40 @@ namespace FrcSim.Core
             }
         }
 
-        private bool CheckObstacleCollision(WpiPoint2D robotPos)
+        private bool EvaluateObstacleCollisions(WpiPoint2D robotPos)
         {
+            bool anyTriggered = false;
+
             for (int i = 0; i < m_activeScenario.Cones.Count; i++)
             {
                 ObstacleConeDef cone = m_activeScenario.Cones[i];
-                if (robotPos.DistanceTo(cone.Position) < (RobotCollisionRadiusMeters + cone.RadiusMeters))
+                string key = $"cone-{i}";
+                if (!m_obstacleCooldowns.ContainsKey(key) &&
+                    robotPos.DistanceTo(cone.Position) < (RobotCollisionRadiusMeters + cone.RadiusMeters))
                 {
-                    return true;
+                    m_penaltySec += m_activeScenario.ObstaclePenaltySec;
+                    m_penaltyCount++;
+                    m_obstacleCooldowns[key] = m_activeScenario.PenaltyCooldownSec;
+                    anyTriggered = true;
                 }
             }
 
             for (int i = 0; i < m_defenders.Length; i++)
             {
                 PatrollingDefenderDef def = m_activeScenario.Defenders[i];
+                string key = $"defender-{i}";
                 var defPos = new WpiPoint2D(m_defenders[i].Wx, m_defenders[i].Wy);
-                if (robotPos.DistanceTo(defPos) < (RobotCollisionRadiusMeters + def.CollisionRadiusMeters))
+                if (!m_obstacleCooldowns.ContainsKey(key) &&
+                    robotPos.DistanceTo(defPos) < (RobotCollisionRadiusMeters + def.CollisionRadiusMeters))
                 {
-                    return true;
+                    m_penaltySec += m_activeScenario.ObstaclePenaltySec;
+                    m_penaltyCount++;
+                    m_obstacleCooldowns[key] = m_activeScenario.PenaltyCooldownSec;
+                    anyTriggered = true;
                 }
             }
 
-            return false;
+            return anyTriggered;
         }
 
         private TrainingSnapshot BuildSnapshot(bool penaltyTriggeredThisStep, bool objectiveCompletedThisStep)

@@ -126,6 +126,7 @@
           <div class="training-pill-metrics">
             <span class="training-timer" id="training-pill-timer">00.00s</span>
             <span class="training-penalty-chip" id="training-pill-penalty">+0.0s</span>
+            <span class="training-ghost-chip hidden" id="training-ghost-chip">RACING PB GHOST</span>
             <span class="training-progress-chip" id="training-pill-progress">Gate 1/8</span>
           </div>
 
@@ -185,8 +186,17 @@
             <button id="btn-alliance" type="button" class="pill-btn alliance-blue">
               BLUE 9721
             </button>
+            <button id="btn-minimap-toggle" type="button" class="pill-btn">
+              Mini-Map (N)
+            </button>
+            <button id="btn-touch-toggle" type="button" class="pill-btn">
+              Touch Pad
+            </button>
             <button id="btn-reset" type="button" class="pill-btn reset-btn">
               Reset Field (⌫)
+            </button>
+            <button id="btn-onboarding-help" type="button" class="pill-btn help-btn" title="Quick-Start Guide" aria-label="Quick-Start Guide">
+              ?
             </button>
           </div>
 
@@ -208,7 +218,10 @@
             </div>
 
             <div class="match-section">
-              <span class="match-section-label">Speed Profile</span>
+              <div class="match-section-row">
+                <span class="match-section-label">Speed Profile</span>
+                <button id="btn-open-gamepad" type="button" class="small-btn">Gamepad</button>
+              </div>
               <div class="seg-grid-3" id="speed-profile-group">
                 <button type="button" class="seg-btn" data-speed-profile="rookie">Rookie 2.5</button>
                 <button type="button" class="seg-btn active" data-speed-profile="standard">Standard 4.8</button>
@@ -217,7 +230,10 @@
             </div>
 
             <div class="match-section">
-              <label class="match-section-label" for="match-auton-select">Autonomous Routine</label>
+              <div class="match-section-row">
+                <label class="match-section-label" for="match-auton-select">Autonomous Routine</label>
+                <button id="btn-open-auton-builder" type="button" class="small-btn accent-subtle">Custom Auto Builder</button>
+              </div>
               <select id="match-auton-select" class="match-select">
                 <option value="mobility">Leave Zone (Mobility · 2 pts)</option>
                 <option value="one-piece-score">1-Piece Score &amp; Leave (7 pts)</option>
@@ -284,6 +300,28 @@
         </div>
       </div>
 
+      <!-- Feature 2: Live 2D Overhead Field Mini-Map PiP -->
+      <aside class="glass-card minimap-card" id="minimap-card" aria-label="2D Field Radar Mini-Map">
+        <div class="minimap-header">
+          <span class="minimap-title">Field Radar</span>
+          <button id="btn-minimap-close" type="button" class="mini-icon-btn" title="Hide Mini-Map (N)">✕</button>
+        </div>
+        <canvas id="minimap-canvas" class="minimap-canvas"></canvas>
+      </aside>
+
+      <!-- First-Time Interactive Onboarding Quick-Start Card -->
+      <aside class="glass-card onboarding-card hidden" id="onboarding-card" aria-label="Quick-Start Guide">
+        <div class="onboarding-header">
+          <span class="onboarding-title">Quick Start — FRC MAXSwerve 3D</span>
+          <button id="btn-onboarding-dismiss" type="button" class="small-btn accent-subtle">Got it</button>
+        </div>
+        <ol class="onboarding-steps">
+          <li><strong>Drive</strong> with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> + <kbd>Q</kbd><kbd>E</kbd>, USB Gamepad, or Touch Pad (<kbd>G</kbd> switches modes).</li>
+          <li><strong>Switch POVs</strong> with <kbd>1</kbd>–<kbd>6</kbd> Alliance Stations, <kbd>R</kbd> Robot FPV, or <kbd>0</kbd> Free Orbit.</li>
+          <li><strong>Train &amp; Compete</strong> — press <kbd>T</kbd> for 6 Training Drills (with PB Ghost!) or <kbd>M</kbd> for Match &amp; Custom Auto.</li>
+        </ol>
+      </aside>
+
       <!-- Bottom Row: Camera Switcher + Compact Controls Hint -->
       <div class="hud-bottom">
         <div class="glass-card cam-bar-wrap">
@@ -294,6 +332,7 @@
           <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive ·
           <kbd>Q</kbd><kbd>E</kbd> Rotate ·
           <kbd>G</kbd> Mode ·
+          <kbd>N</kbd> Map ·
           <kbd>Z</kbd> Intake ·
           <kbd>X</kbd> Speaker ·
           <kbd>C</kbd> Amp ·
@@ -303,6 +342,181 @@
           <kbd>1</kbd>–<kbd>6</kbd>/<kbd>R</kbd>/<kbd>0</kbd> Cams
         </div>
       </div>
+    </div>
+
+    <!-- Feature 1: Mobile / Tablet Virtual Touch Joysticks & Action Pad -->
+    <div class="touch-controls-overlay hidden" id="touch-controls-overlay" aria-label="Virtual Touch Controls">
+      <div class="touch-stick-cluster left">
+        <span class="touch-stick-label" id="touch-label-left">STRAFE (FLD)</span>
+        <div class="touch-stick-zone" id="touch-stick-left" role="application" aria-label="Left Virtual Joystick">
+          <div class="touch-stick-deadzone"></div>
+          <div class="touch-stick-nub" id="touch-nub-left"></div>
+        </div>
+      </div>
+
+      <div class="touch-right-group">
+        <div class="touch-action-pad">
+          <button id="btn-touch-intake" type="button" class="touch-act-btn">Intake</button>
+          <button id="btn-touch-speaker" type="button" class="touch-act-btn accent">Speaker</button>
+          <button id="btn-touch-amp" type="button" class="touch-act-btn">Amp</button>
+          <button id="btn-touch-slow" type="button" class="touch-act-btn slow" aria-pressed="false">Slow</button>
+        </div>
+        <div class="touch-stick-cluster right">
+          <span class="touch-stick-label" id="touch-label-right">ROTATE</span>
+          <div class="touch-stick-zone" id="touch-stick-right" role="application" aria-label="Right Virtual Joystick">
+            <div class="touch-stick-deadzone"></div>
+            <div class="touch-stick-nub" id="touch-nub-right"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Feature 4: Gamepad Mapping Visualizer & Live Calibration Modal -->
+    <div class="modal-backdrop hidden" id="gamepad-modal-backdrop">
+      <section class="glass-card modal-card gamepad-modal" role="dialog" aria-modal="true" aria-label="Gamepad Visualizer & Calibration">
+        <div class="modal-header">
+          <div>
+            <h2>Gamepad Visualizer &amp; Calibration</h2>
+            <p class="modal-sub">Live stick preview, deadband, exponential curve &amp; axis inversion</p>
+          </div>
+          <button id="btn-gamepad-close" type="button" class="small-btn">Close (Esc)</button>
+        </div>
+
+        <div class="gp-status disconnected" id="gamepad-conn-status">
+          Connect an Xbox / PS / USB FRC controller &amp; press any button
+        </div>
+
+        <div class="gp-sticks-row">
+          <div class="gp-stick-box">
+            <span class="gp-stick-title">Left Stick (Strafe / Throttle / Left Track)</span>
+            <svg class="gp-stick-svg" viewBox="0 0 100 100" aria-label="Left Stick Visualizer">
+              <circle cx="50" cy="50" r="42" fill="rgba(15,23,42,0.8)" stroke="rgba(148,163,184,0.35)" stroke-width="1.5" />
+              <line x1="8" y1="50" x2="92" y2="50" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
+              <line x1="50" y1="8" x2="50" y2="92" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
+              <circle id="gp-left-dz" cx="50" cy="50" r="3.4" fill="rgba(59,130,246,0.16)" stroke="rgba(56,189,248,0.65)" stroke-dasharray="2 2" />
+              <circle id="gp-left-dot" cx="50" cy="50" r="5" fill="#38bdf8" />
+            </svg>
+            <span class="gp-readout" id="gp-left-readout">X: 0.00 · Y: 0.00</span>
+          </div>
+
+          <div class="gp-stick-box">
+            <span class="gp-stick-title">Right Stick (Rotate / Turn / Right Track)</span>
+            <svg class="gp-stick-svg" viewBox="0 0 100 100" aria-label="Right Stick Visualizer">
+              <circle cx="50" cy="50" r="42" fill="rgba(15,23,42,0.8)" stroke="rgba(148,163,184,0.35)" stroke-width="1.5" />
+              <line x1="8" y1="50" x2="92" y2="50" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
+              <line x1="50" y1="8" x2="50" y2="92" stroke="rgba(148,163,184,0.22)" stroke-width="1" />
+              <circle id="gp-right-dz" cx="50" cy="50" r="3.4" fill="rgba(59,130,246,0.16)" stroke="rgba(56,189,248,0.65)" stroke-dasharray="2 2" />
+              <circle id="gp-right-dot" cx="50" cy="50" r="5" fill="#38bdf8" />
+            </svg>
+            <span class="gp-readout" id="gp-right-readout">X: 0.00 · Y: 0.00</span>
+          </div>
+        </div>
+
+        <div class="gp-triggers-row">
+          <div class="gp-trigger-col">
+            <span class="metric-label">Left Trigger (LT)</span>
+            <div class="gp-bar-track"><div class="gp-bar-fill" id="gp-lt-bar"></div></div>
+          </div>
+          <div class="gp-trigger-col">
+            <span class="metric-label">Right Trigger (RT)</span>
+            <div class="gp-bar-track"><div class="gp-bar-fill" id="gp-rt-bar"></div></div>
+          </div>
+        </div>
+        <div class="gp-buttons-readout" id="gp-buttons-readout">No buttons pressed</div>
+
+        <div class="gp-cal-controls">
+          <label class="gp-slider-row">
+            <span>Deadband <strong id="gp-deadband-val">0.08</strong></span>
+            <input id="gp-deadband" type="range" min="0.02" max="0.25" step="0.01" value="0.08" />
+          </label>
+          <label class="gp-slider-row">
+            <span>Expo Curve <strong id="gp-expo-val">1.0</strong></span>
+            <input id="gp-expo" type="range" min="1.0" max="2.5" step="0.1" value="1.0" />
+          </label>
+          <div class="gp-invert-row">
+            <label class="gp-check"><input id="gp-invert-x" type="checkbox" /> Invert X (Strafe)</label>
+            <label class="gp-check"><input id="gp-invert-y" type="checkbox" /> Invert Y (Forward)</label>
+            <label class="gp-check"><input id="gp-invert-rot" type="checkbox" /> Invert Rotate</label>
+          </div>
+          <div class="gp-footer">
+            <button id="btn-gamepad-reset" type="button" class="small-btn">Reset Defaults</button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- Feature 5: Custom Autonomous Path Builder Modal -->
+    <div class="modal-backdrop hidden" id="auton-builder-backdrop">
+      <section class="glass-card modal-card auton-modal" role="dialog" aria-modal="true" aria-label="Custom Autonomous Path Builder">
+        <div class="modal-header">
+          <div>
+            <h2>Custom Autonomous Path Builder</h2>
+            <p class="modal-sub">Click the FRC field to place waypoints, assign actions, run live in 3D, or export WPILib Java</p>
+          </div>
+          <button id="btn-auton-builder-close" type="button" class="small-btn">Close (Esc)</button>
+        </div>
+
+        <div class="auton-toolbar">
+          <label class="gp-check"><input id="auton-preload-check" type="checkbox" checked /> Start with Preload Note</label>
+          <div class="auton-toolbar-btns">
+            <button id="btn-auton-template" type="button" class="small-btn">Load Starter Template</button>
+            <button id="btn-auton-undo" type="button" class="small-btn">Undo</button>
+            <button id="btn-auton-clear" type="button" class="small-btn danger-subtle">Clear</button>
+          </div>
+        </div>
+
+        <div class="auton-workspace">
+          <div class="auton-canvas-col">
+            <canvas id="auton-builder-canvas" class="auton-canvas" width="540" height="270"></canvas>
+            <div class="auton-legend">
+              <span><i class="dot dot-move"></i>Move</span>
+              <span><i class="dot dot-intake"></i>Intake</span>
+              <span><i class="dot dot-speaker"></i>Shoot Speaker</span>
+              <span><i class="dot dot-amp"></i>Score Amp</span>
+            </div>
+          </div>
+
+          <div class="auton-side-col">
+            <div class="auton-inspector" id="auton-wp-inspector">
+              <div class="auton-inspector-head">
+                <strong id="auton-wp-inspector-title">WP #1</strong>
+                <button id="btn-auton-delete-wp" type="button" class="small-btn danger-subtle">Delete</button>
+              </div>
+              <label class="gp-slider-row">
+                <span>Heading <strong id="auton-wp-heading-val">180°</strong></span>
+                <input id="auton-wp-heading" type="range" min="-180" max="180" step="5" value="180" />
+              </label>
+              <label class="auton-select-label">
+                Action
+                <select id="auton-wp-action" class="match-select">
+                  <option value="move">Move</option>
+                  <option value="intake">Intake</option>
+                  <option value="shoot-speaker">Shoot Speaker</option>
+                  <option value="score-amp">Score Amp</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="auton-wp-list" id="auton-wp-list"></div>
+          </div>
+        </div>
+
+        <div class="auton-actions-bar">
+          <button id="btn-auton-run-live" type="button" class="match-act-btn success">Run Custom Auto Live</button>
+          <button id="btn-auton-export-java" type="button" class="match-act-btn primary">Export WPILib Java</button>
+        </div>
+
+        <div class="auton-java-wrap hidden" id="auton-java-wrap">
+          <div class="auton-java-head">
+            <span class="match-section-label">AutonEngine.java Snippet</span>
+            <div class="auton-copy-row">
+              <span class="auton-copy-status hidden" id="auton-copy-status">Copied!</span>
+              <button id="btn-auton-copy-java" type="button" class="small-btn accent-subtle">Copy to Clipboard</button>
+            </div>
+          </div>
+          <pre class="auton-java-code" id="auton-java-code"></pre>
+        </div>
+      </section>
     </div>
 
     <!-- Floating Score Toast Pop-Up -->

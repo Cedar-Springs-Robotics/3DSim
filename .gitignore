@@ -32,6 +32,7 @@ qa/node_modules/
 qa/tmp*
 qa/keyframes/
 qa/videos/
+qa/videos-raw/
 qa/test-results/
 *.tsbuildinfo
 npm-debug.log*
@@ -60,6 +61,12 @@ unity_sim/*.VC.db
 **/bin/
 **/obj/
 TestResults/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
 
 # Logs & runtime artifacts
 *.log

@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InputManager, type ModalOverlayState } from '../src/core/inputManager';
+import {
+  applyDeadband,
+  InputManager,
+  type ModalOverlayState,
+} from '../src/core/inputManager';
 
 class FakeHTMLElement {
   public tagName: string;
@@ -205,6 +209,138 @@ describe('InputManager — keyboard focus guards & modal isolation', () => {
     fakeWin.dispatch('keydown', makeKeyEvent('Escape', body));
     expect(onEscape).toHaveBeenCalledTimes(2);
 
+    // Gamepad and Auton modals also block driving while allowing Escape
+    modalState = 'gamepad';
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyW', body));
+    expect(input.sampleDriveCommand().vx).toBe(0);
+    fakeWin.dispatch('keydown', makeKeyEvent('Escape', body));
+    expect(onEscape).toHaveBeenCalledTimes(3);
+
+    modalState = 'auton';
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyP', body));
+    expect(onToggleMode).not.toHaveBeenCalled();
+
     input.detach();
+  });
+
+  it('releases stuck pressed keys when document visibilitychange hides the tab', () => {
+    const origDoc = (globalThis as Record<string, unknown>).document;
+    const fakeDoc = {
+      ...createFakeWindow(),
+      hidden: false,
+    };
+    (globalThis as Record<string, unknown>).document = fakeDoc;
+    try {
+      const input = new InputManager({
+        onSelectCamera: vi.fn(),
+        onToggleMode: vi.fn(),
+        onToggleFieldRelative: vi.fn(),
+        onReset: vi.fn(),
+      });
+      input.attach();
+
+      const body = new FakeHTMLElement('body');
+      fakeWin.dispatch('keydown', makeKeyEvent('KeyW', body));
+      expect(input.sampleDriveCommand().vx).toBeGreaterThan(0);
+
+      fakeDoc.hidden = true;
+      fakeDoc.dispatch('visibilitychange', {});
+      expect(input.sampleDriveCommand().vx).toBe(0);
+
+      input.detach();
+    } finally {
+      (globalThis as Record<string, unknown>).document = origDoc;
+    }
+  });
+
+  it('guards applyDeadband against NaN/Infinity, clamps [-1,1], and applies expo curve', () => {
+    expect(applyDeadband(Number.NaN, 0.08, 1.5)).toBe(0);
+    expect(applyDeadband(Number.POSITIVE_INFINITY, 0.08, 1.5)).toBe(0);
+    expect(applyDeadband(0.05, 0.08, 1.0)).toBe(0);
+    expect(applyDeadband(2.5, 0.08, 1.0)).toBe(1);
+    expect(applyDeadband(-2.5, 0.08, 1.0)).toBe(-1);
+
+    const linear = applyDeadband(0.54, 0.08, 1.0); // (0.54 - 0.08) / 0.92 = 0.5
+    const expo2 = applyDeadband(0.54, 0.08, 2.0); // 0.5^2 = 0.25
+    expect(linear).toBeCloseTo(0.5, 4);
+    expect(expo2).toBeCloseTo(0.25, 4);
+    expect(applyDeadband(-0.54, 0.08, 2.0)).toBeCloseTo(-0.25, 4);
+  });
+
+  it('normalizes gamepad diagonal swerve to unit circle, fixes arcade steering axis, and applies calibration', () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    let mockAxes = [-1, -1, 0, 0];
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        getGamepads: () => [{ connected: true, axes: mockAxes, buttons: [] }],
+      },
+    });
+
+    try {
+      const input = new InputManager({
+        onSelectCamera: vi.fn(),
+        onToggleMode: vi.fn(),
+        onToggleFieldRelative: vi.fn(),
+        onReset: vi.fn(),
+      });
+      input.setSpeedProfile('standard'); // 4.8 m/s max
+
+      // 1. Diagonal swerve (-1, -1) must be normalized so hypot(vx, vy) <= maxLin (4.8)
+      const swerveCmd = input.sampleDriveCommand();
+      expect(Math.hypot(swerveCmd.vx, swerveCmd.vy)).toBeCloseTo(4.8, 3);
+      expect(swerveCmd.vx).toBeCloseTo(4.8 / Math.SQRT2, 3);
+      expect(swerveCmd.vy).toBeCloseTo(4.8 / Math.SQRT2, 3);
+
+      // 2. Invert X & Y + Expo 2.0 calibration
+      input.setGamepadCalibration({ deadband: 0.1, expo: 2.0, invertX: true, invertY: true });
+      mockAxes = [0.55, 0.55, 0, 0];
+      const calCmd = input.sampleDriveCommand();
+      expect(calCmd.vx).toBeGreaterThan(0); // raw +0.55 negated -> -0.55, inverted -> +0.55
+      expect(calCmd.vy).toBeGreaterThan(0);
+
+      // 3. Standard gamepad Arcade steering: uses axes[2] when moved, falls back to axes[0] when axes[2] is 0!
+      input.resetGamepadCalibration();
+      input.setDriveMode('arcade');
+      mockAxes = [-0.8, -0.5, 0.0, 0.0]; // left stick X = -0.8, right stick X (axes[2]) = 0
+      const arcadeLeftStick = input.sampleDriveCommand();
+      expect(arcadeLeftStick.throttle).toBeGreaterThan(0.4);
+      expect(arcadeLeftStick.turn).toBeGreaterThan(0.7);
+
+      mockAxes = [-0.8, -0.5, 0.9, 0.0]; // axes[2] moved -> takes priority over axes[0]
+      const arcadeRightStick = input.sampleDriveCommand();
+      expect(arcadeRightStick.turn).toBeLessThan(-0.8);
+    } finally {
+      if (origNav) {
+        Object.defineProperty(globalThis, 'navigator', origNav);
+      } else {
+        delete (globalThis as Record<string, unknown>).navigator;
+      }
+    }
+  });
+
+  it('supports virtual touch joystick inputs and precision toggle across drive modes', () => {
+    const input = new InputManager({
+      onSelectCamera: vi.fn(),
+      onToggleMode: vi.fn(),
+      onToggleFieldRelative: vi.fn(),
+      onReset: vi.fn(),
+    });
+    input.setSpeedProfile('standard');
+    input.setTouchInput(0, 1, -0.5, 0);
+    const full = input.sampleDriveCommand();
+    expect(full.vx).toBeCloseTo(4.8, 3);
+    expect(full.omega).toBeGreaterThan(2.0);
+
+    input.setTouchPrecision(true);
+    const slow = input.sampleDriveCommand();
+    expect(slow.vx).toBeCloseTo(4.8 * 0.35, 3);
+
+    input.setDriveMode('tank');
+    input.setTouchPrecision(false);
+    input.setTouchInput(0, 0.6, 0, -0.6);
+    const tank = input.sampleDriveCommand();
+    expect(tank.leftTrack).toBeCloseTo(0.6, 3);
+    expect(tank.rightTrack).toBeCloseTo(-0.6, 3);
   });
 });

@@ -13,7 +13,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
-    sourcemap: true,
+    sourcemap: process.env.VITE_SOURCEMAP === 'true',
     chunkSizeWarningLimit: 2600,
     rollupOptions: {
       output: {

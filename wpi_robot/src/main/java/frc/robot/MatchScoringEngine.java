@@ -29,6 +29,8 @@ public class MatchScoringEngine {
     public static final double kTeleopDurationSeconds = 120.0;
 
     public static final double kLeaveLineXMeters = 3.3;
+    public static final double kRedLeaveLineXMeters = 13.16;
+    public static final double kFieldMidlineXMeters = Constants.Field.kLengthMeters / 2.0;
 
     public static final Translation2d kBlueSpeaker = new Translation2d(0.3, 4.115);
     public static final Translation2d kRedSpeaker = new Translation2d(16.16, 4.115);
@@ -47,6 +49,7 @@ public class MatchScoringEngine {
     private MatchPhase m_phase = MatchPhase.STANDBY;
     private double m_timeRemainingSeconds = 0.0;
     private boolean m_autoTransitionToTeleop = false;
+    private Double m_autonStartX = null;
 
     private boolean m_hasGamePiece = false;
     private int m_totalScore = 0;
@@ -105,28 +108,50 @@ public class MatchScoringEngine {
         m_speakerCount = 0;
         m_ampCount = 0;
         m_leaveBonus = false;
+        m_autonStartX = null;
         m_lastEvent = "";
     }
 
     /**
-     * Advances the match timer by dt seconds and evaluates Autonomous Leave Bonus.
+     * Records the starting X coordinate for alliance-aware Autonomous Leave Bonus evaluation.
+     */
+    public void setAutonStartX(double startXMeters) {
+        if (Double.isFinite(startXMeters)) {
+            m_autonStartX = startXMeters;
+        }
+    }
+
+    /**
+     * Advances the match timer by dt seconds and evaluates alliance-aware Autonomous Leave Bonus.
      *
      * @param dt timestep in seconds
      * @param robotPose current field pose of the robot
      * @return true if AUTON just ended on this tick (transitioning to TELEOP or FINISHED)
      */
     public boolean update(double dt, Pose2d robotPose) {
-        if (dt <= 0.0) {
+        if (!Double.isFinite(dt) || dt <= 0.0) {
             return false;
         }
 
         if (m_phase == MatchPhase.AUTON) {
-            // Evaluate Leave Bonus: cross wx >= 3.3 m during AUTON (+2 pts once per match)
-            if (!m_leaveBonus && robotPose != null && robotPose.getX() >= kLeaveLineXMeters) {
-                m_leaveBonus = true;
-                m_autoScore += kAutoLeavePoints;
-                m_totalScore = m_autoScore + m_teleopScore;
-                recordEvent("+2 LEAVE BONUS!");
+            // Alliance-aware Leave Bonus:
+            // Blue half (startX < 8.23 m) -> triggers at x >= 3.3 m
+            // Red half (startX >= 8.23 m) -> triggers at x <= 13.16 m
+            if (!m_leaveBonus && robotPose != null
+                    && Double.isFinite(robotPose.getX()) && Double.isFinite(robotPose.getY())) {
+                double currentX = robotPose.getX();
+                if (m_autonStartX == null) {
+                    m_autonStartX = currentX;
+                }
+                boolean crossedLeaveLine = m_autonStartX < kFieldMidlineXMeters
+                    ? currentX >= kLeaveLineXMeters
+                    : currentX <= kRedLeaveLineXMeters;
+                if (crossedLeaveLine) {
+                    m_leaveBonus = true;
+                    m_autoScore += kAutoLeavePoints;
+                    m_totalScore = m_autoScore + m_teleopScore;
+                    recordEvent("+2 LEAVE BONUS!");
+                }
             }
 
             m_timeRemainingSeconds = Math.max(0.0, m_timeRemainingSeconds - dt);
@@ -177,11 +202,17 @@ public class MatchScoringEngine {
     }
 
     public boolean triggerIntake() {
+        if (m_phase == MatchPhase.FINISHED) {
+            return false;
+        }
         m_hasGamePiece = true;
         return true;
     }
 
     public boolean triggerPreload() {
+        if (m_phase == MatchPhase.FINISHED) {
+            return false;
+        }
         m_hasGamePiece = true;
         return true;
     }
@@ -198,10 +229,13 @@ public class MatchScoringEngine {
         if (!m_hasGamePiece || robotPose == null || m_phase == MatchPhase.FINISHED) {
             return false;
         }
+        if (!Double.isFinite(robotPose.getX()) || !Double.isFinite(robotPose.getY())) {
+            return false;
+        }
         Translation2d pos = robotPose.getTranslation();
         double distBlue = pos.getDistance(kBlueSpeaker);
         double distRed = pos.getDistance(kRedSpeaker);
-        if (Math.min(distBlue, distRed) > kSpeakerMaxRangeMeters) {
+        if (!(Math.min(distBlue, distRed) <= kSpeakerMaxRangeMeters)) {
             return false;
         }
 
@@ -227,10 +261,13 @@ public class MatchScoringEngine {
         if (!m_hasGamePiece || robotPose == null || m_phase == MatchPhase.FINISHED) {
             return false;
         }
+        if (!Double.isFinite(robotPose.getX()) || !Double.isFinite(robotPose.getY())) {
+            return false;
+        }
         Translation2d pos = robotPose.getTranslation();
         double distBlue = pos.getDistance(kBlueAmp);
         double distRed = pos.getDistance(kRedAmp);
-        if (Math.min(distBlue, distRed) > kAmpMaxRangeMeters) {
+        if (!(Math.min(distBlue, distRed) <= kAmpMaxRangeMeters)) {
             return false;
         }
 

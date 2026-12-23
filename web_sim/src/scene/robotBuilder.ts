@@ -11,6 +11,7 @@ import {
   wpiModuleLocalToThree,
 } from '../core/axisConverter';
 import type { AllianceColor, ModuleTelemetry } from '../core/types';
+import { disposeObject3DResources } from './cadLoader';
 
 export interface SwerveModuleRig {
   index: number;
@@ -33,6 +34,7 @@ export interface RobotVisualRig {
   setCarryingNote: (carrying: boolean) => void;
   isCarryingNote: () => boolean;
   getNoteLaunchWorldPos: (out?: THREE.Vector3) => THREE.Vector3;
+  dispose: () => void;
 }
 
 /**
@@ -527,6 +529,14 @@ export function buildRobot(): RobotVisualRig {
     }
   };
 
+  const dispose = (): void => {
+    disposeObject3DResources(root);
+    blueTex.dispose();
+    redTex.dispose();
+    treadTex.dispose();
+    root.parent?.remove(root);
+  };
+
   return {
     root,
     defaultChassisGroup,
@@ -539,5 +549,6 @@ export function buildRobot(): RobotVisualRig {
     setCarryingNote,
     isCarryingNote,
     getNoteLaunchWorldPos,
+    dispose,
   };
 }

@@ -54,8 +54,8 @@ namespace FrcSim.Core
 
         public static SimVector3 Lerp(SimVector3 a, SimVector3 b, float t)
         {
-            if (t < 0f) t = 0f;
-            if (t > 1f) t = 1f;
+            if (float.IsNaN(t) || t < 0f) t = 0f;
+            else if (t > 1f) t = 1f;
             return new SimVector3(
                 a.X + ((b.X - a.X) * t),
                 a.Y + ((b.Y - a.Y) * t),

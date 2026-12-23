@@ -6,7 +6,11 @@ package frc.robot;
 public enum SpeedProfile {
     ROOKIE("rookie", 2.5, 3.0),
     STANDARD("standard", 4.8, 5.5),
-    TURBO("turbo", 5.5, 6.8);
+    TURBO(
+        "turbo",
+        Constants.Swerve.kMaxSpeedMetersPerSecond,
+        Constants.Swerve.kMaxAngularSpeedRadPerSec
+    );
 
     private final String m_wireName;
     private final double m_maxLinearSpeedMetersPerSec;

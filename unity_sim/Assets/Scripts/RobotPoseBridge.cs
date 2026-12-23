@@ -1,3 +1,4 @@
+using System;
 using FrcSim.Core;
 using UnityEngine;
 
@@ -20,7 +21,10 @@ namespace FrcSim
         [Header("Simulation Mode")]
         public bool usePhysicsMode = false;
         public float interpSpeed = 12f;
+        public float maxPhysicsDriveSpeedMps = 6.0f;
         public bool syncRemoteModeFromNt = true;
+
+        public event Action<bool> PhysicsModeChanged;
 
         private Rigidbody m_proxyRb;
         private Collider[] m_proxyColliders;
@@ -50,8 +54,13 @@ namespace FrcSim
 
         public void SetPhysicsMode(bool enabled)
         {
+            bool changed = usePhysicsMode != enabled;
             usePhysicsMode = enabled;
             ApplyPhysicsModeState(enabled);
+            if (changed)
+            {
+                PhysicsModeChanged?.Invoke(enabled);
+            }
         }
 
         private void ApplyPhysicsModeState(bool physicsEnabled)
@@ -64,20 +73,22 @@ namespace FrcSim
 
             if (m_proxyRb != null)
             {
-                // In Physics mode, non-kinematic Rigidbody with MovePosition/MoveRotation interacts with dynamic game pieces
-                // while in Visual-Only mode we set isKinematic=true and colliders to trigger so it passes cleanly through field objects.
+                // Zero linear/angular velocities BEFORE setting isKinematic = true to avoid Unity 2022.3 warnings.
+                if (!physicsEnabled && !m_proxyRb.isKinematic)
+                {
+                    m_proxyRb.velocity = Vector3.zero;
+                    m_proxyRb.angularVelocity = Vector3.zero;
+                }
+
+                // In Physics mode, non-kinematic Rigidbody with velocity-tracked drive interacts cleanly with
+                // dynamic 5 kg game pieces and solid walls; in Visual-Only mode we set isKinematic=true and
+                // colliders to trigger so it passes cleanly through field objects.
                 m_proxyRb.isKinematic = !physicsEnabled;
                 m_proxyRb.useGravity = physicsEnabled;
                 m_proxyRb.collisionDetectionMode = physicsEnabled
                     ? CollisionDetectionMode.ContinuousDynamic
                     : CollisionDetectionMode.Discrete;
                 m_proxyRb.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
-
-                if (!physicsEnabled)
-                {
-                    m_proxyRb.velocity = Vector3.zero;
-                    m_proxyRb.angularVelocity = Vector3.zero;
-                }
             }
 
             if (m_proxyColliders != null)
@@ -169,13 +180,17 @@ namespace FrcSim
 
         private void FixedUpdate()
         {
-            if (!usePhysicsMode || !m_hasTarget || m_proxyRb == null) return;
+            if (!usePhysicsMode || !m_hasTarget || m_proxyRb == null || m_proxyRb.isKinematic) return;
 
             var bodyPos = new SimVector3(m_proxyRb.position.x, m_proxyRb.position.y, m_proxyRb.position.z);
-            var (movePos, moveYaw) = PoseBridgeMath.ComputePhysicsMoveTarget(bodyPos, m_target, lockFloorY: true);
+            SimVector3 driveVel = PoseBridgeMath.ComputePhysicsDriveVelocity(
+                bodyPos,
+                m_target,
+                Time.fixedDeltaTime,
+                maxPhysicsDriveSpeedMps);
 
-            m_proxyRb.MovePosition(new Vector3(movePos.X, movePos.Y, movePos.Z));
-            m_proxyRb.MoveRotation(Quaternion.Euler(0f, moveYaw, 0f));
+            m_proxyRb.velocity = new Vector3(driveVel.X, m_proxyRb.velocity.y, driveVel.Z);
+            m_proxyRb.MoveRotation(Quaternion.Euler(0f, m_target.UnityYawDegrees, 0f));
         }
     }
 }
