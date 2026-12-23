@@ -391,6 +391,11 @@ export class HudController {
     }
   }
 
+  private setOnboardingOpen(open: boolean): void {
+    this.onboardingCardEl.classList.toggle('hidden', !open);
+    document.body.classList.toggle('onboarding-open', open);
+  }
+
   private initOnboardingVisibility(): void {
     let dismissed = false;
     try {
@@ -400,11 +405,11 @@ export class HudController {
     } catch {
       dismissed = true;
     }
-    this.onboardingCardEl.classList.toggle('hidden', dismissed);
+    this.setOnboardingOpen(!dismissed);
   }
 
   public dismissOnboarding(): void {
-    this.onboardingCardEl.classList.add('hidden');
+    this.setOnboardingOpen(false);
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(ONBOARDING_STORAGE_KEY, '1');
@@ -416,7 +421,7 @@ export class HudController {
 
   public toggleOnboarding(): void {
     const isHidden = this.onboardingCardEl.classList.contains('hidden');
-    this.onboardingCardEl.classList.toggle('hidden', !isHidden);
+    this.setOnboardingOpen(isHidden);
   }
 
   public setMiniMapVisible(visible: boolean): void {
@@ -460,6 +465,7 @@ export class HudController {
   }
 
   public dispose(): void {
+    document.body.classList.remove('onboarding-open');
     this.listenerAbort.abort();
     this.touchControls.dispose();
     this.gamepadModal.dispose();
@@ -1509,11 +1515,16 @@ export class HudController {
       btn.classList.toggle('active', id === snap.camera);
     }
 
-    // 5. Mode toggle pill (Physics vs Visual-Only)
+    // 5. Mode toggle pill (Physics vs Visual-Only — compact label on mobile so it stays visible!)
     const isPhys = snap.mode === 'physics';
+    const compact = this.isCompactViewport();
     this.modeBtnEl.textContent = isPhys
-      ? 'PHYSICS INTERACTION (P)'
-      : 'VISUAL ONLY (P)';
+      ? compact
+        ? 'PHYSICS (P)'
+        : 'PHYSICS INTERACTION (P)'
+      : compact
+        ? 'VISUAL (P)'
+        : 'VISUAL ONLY (P)';
     this.modeBtnEl.className = `pill-btn mode-pill ${isPhys ? 'mode-physics' : 'mode-visual'}`;
 
     // 6. Field-Relative toggle

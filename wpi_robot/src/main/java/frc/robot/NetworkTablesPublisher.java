@@ -285,7 +285,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
                 .subscribe(Constants.Field.kDefaultStartHeadingDeg, rate50Hz)
         );
         m_controlModeSub = track(
-            simTable.getStringTopic("control/mode").subscribe(Constants.Simulation.kModeVisual, rate50Hz)
+            simTable.getStringTopic("control/mode").subscribe(Constants.Simulation.kModePhysics, rate50Hz)
         );
         m_controlDriveModeSub = track(
             simTable.getStringTopic("control/driveMode")

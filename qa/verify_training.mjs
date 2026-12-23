@@ -421,8 +421,8 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   let dockSt = await getScenarioState(page);
   assert(dockSt.id === 'box-dock' && dockSt.progressTotal === 4, `box-dock start failed: ${JSON.stringify(dockSt)}`);
 
-  // Dock 1: (4.6, 5.8, 90°) — drive in, capture screenshot mid-hold so radial ring + HUD bar shine!
-  await driveToPose(page, 4.6, 5.8, 90, { posTol: 0.14, headingTol: 5, maxSpeed: 3.6, stopAtEnd: true });
+  // Dock 1: (4.6, 5.8, 90°) — offset 0.10m clear of Blue Left Stage Truss pillar (5.15, 6.25) in Physics mode
+  await driveToPose(page, 4.5, 5.75, 90, { posTol: 0.14, headingTol: 5, maxSpeed: 3.6, stopAtEnd: true });
 
   // Wait until dockAligned & holdProgress >= 0.42 to capture 08-training-precision-dock.png
   let capturedDockShot = false;
@@ -447,13 +447,16 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   assert(dock1Locked, `box-dock Dock 1 did not lock after 0.75s hold! state=${JSON.stringify(dockSt)}`);
   console.log('[qa] box-dock Dock 1 locked & advanced to Dock 2!');
 
-  // Complete Docks 2, 3, 4 live over 50 Hz NT4 to verify full Completion Card + Medal + PB persistence!
+  // Complete Docks 2, 3, 4 live over 50 Hz NT4 in Physics mode (routing cleanly around Stage Truss pillars & Speaker subwoofer)
   const remainingDocks = [
-    { x: 8.23, y: 4.115, h: 0, targetIdx: 2 },
-    { x: 11.8, y: 2.4, h: -90, targetIdx: 3 },
-    { x: 1.4, y: 4.115, h: 180, targetIdx: 4 },
+    { x: 8.23, y: 4.115, h: 0, targetIdx: 2, via: [] },
+    { x: 11.96, y: 2.48, h: -90, targetIdx: 3, via: [{ x: 11.96, y: 3.5 }] },
+    { x: 1.58, y: 4.115, h: 180, targetIdx: 4, via: [{ x: 8.23, y: 4.115 }] },
   ];
   for (const d of remainingDocks) {
+    for (const wp of d.via) {
+      await driveToPose(page, wp.x, wp.y, d.h, { posTol: 0.45, headingTol: 45, maxSpeed: 4.4, timeoutMs: 5000, stopAtEnd: false });
+    }
     await driveToPose(page, d.x, d.y, d.h, { posTol: 0.16, headingTol: 6, maxSpeed: 4.2, timeoutMs: 8500, stopAtEnd: true });
     const wStart = performance.now();
     while (performance.now() - wStart < 3000) {

@@ -76,7 +76,7 @@ export class PhysicsWorld {
   private scenarioPieces: GamePieceBody[] = [];
   private hiddenPieceIds = new Set<string>();
   private defaultPiecesActive = true;
-  private mode: SimMode = 'visual';
+  private mode: SimMode = 'physics';
 
   // Incremental target tracking so wall-blocking doesn't cause sticky windup
   private hasPrevTarget = false;
@@ -104,7 +104,7 @@ export class PhysicsWorld {
     this.buildRobotBody(safeX, safeZ, safeYaw);
     this.buildGamePieces();
     this.initialized = true;
-    this.setMode('visual');
+    this.setMode('physics');
   }
 
   public dispose(): void {
@@ -164,11 +164,11 @@ export class PhysicsWorld {
       this.world.createCollider(wc, wb);
     }
 
-    // 3. Midfield stage truss pillars (symmetric, outside center lane)
+    // 3. Midfield stage truss pillars (symmetric, outside center lane; matches 0.38m base bumper pad)
     for (const pillar of STAGE_PILLAR_SPAWNS) {
       const pos = wpiToThree(pillar.wpiX, pillar.wpiY, 0);
       const pb = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
-      const pc = RAPIER.ColliderDesc.cuboid(0.18, 1.1, 0.18)
+      const pc = RAPIER.ColliderDesc.cuboid(0.19, 1.1, 0.19)
         .setTranslation(pos.x, 1.1, pos.z)
         .setFriction(0.25)
         .setRestitution(0.15);

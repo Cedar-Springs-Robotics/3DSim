@@ -401,30 +401,12 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '04-robot-mounted-pov.png') });
   console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 04-robot-mounted-pov.png`);
 
-  // 7. Visual-Only Mode Verification: robot passes cleanly through 5 kg game piece without moving it
+  // 7. Default Physics-Interaction Mode Verification (NO toggle needed!): push 5 kg game piece + Stage Truss pillar + field wall + Screenshot 06
   await page.keyboard.press('Digit0');
   await page.keyboard.press('Backspace');
   await sleep(350);
-  const stVis0 = await getState(page);
-  assert(stVis0.mode === 'visual', `Expected visual mode initially, got ${stVis0.mode}`);
-  await holdKeys(page, ['KeyW'], 1350);
-  await sleep(200);
-  const stVis1 = await getState(page);
-  const maxVisDisp = Math.max(...stVis1.gamePieces.map((p) => p.displacementFromSpawn));
-  console.log(
-    `[qa] Visual-Only pass-through: robot wpiX=${stVis1.renderedPose.wpiX.toFixed(2)}m, maxPieceDisplacement=${maxVisDisp.toFixed(4)}m`
-  );
-  assert(stVis1.renderedPose.wpiX > 4.2, `Robot did not pass through Note position (3.65m): wpiX=${stVis1.renderedPose.wpiX}`);
-  assert(maxVisDisp < 0.08, `Game pieces moved in Visual-Only mode! maxDisp=${maxVisDisp}`);
-  report.visualModePassThrough = { robotWpiX: +stVis1.renderedPose.wpiX.toFixed(2), maxPieceDisp: +maxVisDisp.toFixed(4) };
-
-  // 8. Physics-Interaction Mode Verification: push 5 kg game piece + stopped by field wall + Screenshot 06
-  await page.keyboard.press('Backspace');
-  await sleep(350);
-  await page.keyboard.press('KeyP');
-  await sleep(200);
   const stPhys0 = await getState(page);
-  assert(stPhys0.mode === 'physics', `Expected physics mode after pressing P, got ${stPhys0.mode}`);
+  assert(stPhys0.mode === 'physics', `Expected physics mode by default, got ${stPhys0.mode}`);
   await page.evaluate(() => window.__FRC_SIM__.focusRobot(-2.2, 2.2, 2.7));
   await sleep(200);
 
@@ -437,7 +419,7 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
     b.displacementFromSpawn > a.displacementFromSpawn ? b : a
   );
   console.log(
-    `[qa] Physics game-piece collision: ${hitPiece.id} (${hitPiece.massKg}kg) displaced ${maxPhysDisp.toFixed(2)}m (robot wpiX=${stPhysHit.renderedPose.wpiX.toFixed(2)}m)`
+    `[qa] Physics game-piece collision (default mode): ${hitPiece.id} (${hitPiece.massKg}kg) displaced ${maxPhysDisp.toFixed(2)}m (robot wpiX=${stPhysHit.renderedPose.wpiX.toFixed(2)}m)`
   );
   assert(
     maxPhysDisp > 0.35,
@@ -450,7 +432,25 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '06-physics-collision.png') });
   console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 06-physics-collision.png`);
 
-  // Verify field wall stops robot in Physics Mode!
+  // Verify Blue Stage Truss pillar (5.15, 1.98) physically blocks robot in default Physics Mode!
+  await page.evaluate(() => window.__FRC_SIM__.reset(3.8, 1.98, 0));
+  await sleep(350);
+  await holdKeys(page, ['KeyW'], 1300);
+  await sleep(200);
+  const stPillar = await getState(page);
+  const distToPillar = Math.hypot(
+    stPillar.renderedPose.wpiX - 5.15,
+    stPillar.renderedPose.wpiY - 1.98
+  );
+  console.log(
+    `[qa] Physics Stage Truss pillar stop check: telemetry.x=${stPillar.telemetry.x.toFixed(2)}m, rendered=(${stPillar.renderedPose.wpiX.toFixed(2)}, ${stPillar.renderedPose.wpiY.toFixed(2)}), distToPillar=${distToPillar.toFixed(2)}m`
+  );
+  assert(
+    distToPillar >= 0.45 && stPillar.renderedPose.wpiX < 4.75,
+    `Robot entered Blue Stage Truss pillar in default Physics mode! rendered=(${stPillar.renderedPose.wpiX}, ${stPillar.renderedPose.wpiY}), dist=${distToPillar}`
+  );
+
+  // Verify field wall stops robot in default Physics Mode!
   await page.evaluate(() => window.__FRC_SIM__.reset(1.1, 4.115, 0));
   await sleep(350);
   await holdKeys(page, ['KeyS'], 1400);
@@ -468,17 +468,37 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
     `Expected WPILib telemetry to push past wall while Rapier3D blocks robot: telemetry.x=${stWall.telemetry.x}, rendered=${stWall.renderedPose.wpiX}`
   );
   report.physicsMode = {
+    defaultMode: stPhys0.mode,
     hitPieceId: hitPiece.id,
     hitPieceMassKg: hitPiece.massKg,
     pieceDisplacementM: +maxPhysDisp.toFixed(2),
+    stagePillarDistM: +distToPillar.toFixed(2),
     wallTelemetryX: +stWall.telemetry.x.toFixed(2),
     wallBlockedRenderedX: +stWall.renderedPose.wpiX.toFixed(2),
   };
 
-  // Switch back to Visual-Only via HUD button to verify UI button toggle works too
+  // 8. Toggle to Visual-Only Mode (Key P): robot passes cleanly through 5 kg game piece without moving it
+  await page.keyboard.press('Backspace');
+  await sleep(350);
+  await page.keyboard.press('KeyP');
+  await sleep(200);
+  const stVis0 = await getState(page);
+  assert(stVis0.mode === 'visual', `Expected visual mode after pressing P, got ${stVis0.mode}`);
+  await holdKeys(page, ['KeyW'], 1350);
+  await sleep(200);
+  const stVis1 = await getState(page);
+  const maxVisDisp = Math.max(...stVis1.gamePieces.map((p) => p.displacementFromSpawn));
+  console.log(
+    `[qa] Visual-Only pass-through (after P toggle): robot wpiX=${stVis1.renderedPose.wpiX.toFixed(2)}m, maxPieceDisplacement=${maxVisDisp.toFixed(4)}m`
+  );
+  assert(stVis1.renderedPose.wpiX > 4.2, `Robot did not pass through Note position (3.65m): wpiX=${stVis1.renderedPose.wpiX}`);
+  assert(maxVisDisp < 0.08, `Game pieces moved in Visual-Only mode! maxDisp=${maxVisDisp}`);
+  report.visualModePassThrough = { robotWpiX: +stVis1.renderedPose.wpiX.toFixed(2), maxPieceDisp: +maxVisDisp.toFixed(4) };
+
+  // Switch back to Physics via HUD button to verify UI button toggle works too
   await page.locator('#btn-mode-toggle').click();
   await sleep(150);
-  assert((await getState(page)).mode === 'visual', 'HUD mode toggle button did not switch back to visual');
+  assert((await getState(page)).mode === 'physics', 'HUD mode toggle button did not switch back to physics');
 
   // 9. CAD .glb Import via real <input type="file"> + Screenshot 05
   await page.evaluate(() => window.__FRC_SIM__.reset(3.2, 4.115, -25));
@@ -632,6 +652,7 @@ async function recordPhysicsVsVisualVideo(browser, errors, report) {
 
   await page.goto(WEB_URL, { waitUntil: 'networkidle' });
   await waitForLiveSim(page);
+  await page.evaluate(() => window.__FRC_SIM__.setMode('visual'));
   await page.keyboard.press('Backspace');
   await sleep(300);
   await page.keyboard.press('Digit0');

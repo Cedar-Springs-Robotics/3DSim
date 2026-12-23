@@ -37,6 +37,12 @@ describe('TrainingManager — All 6 Progressive FRC Driver Training Scenarios', 
     ]);
     expect(TRAINING_SCENARIOS).toHaveLength(6);
 
+    for (const meta of list) {
+      expect(meta.recommendedMode).toBe('physics');
+    }
+    for (const def of TRAINING_SCENARIOS) {
+      expect(def.recommendedMode).toBe('physics');
+    }
     expect(getScenarioDefinition('cycle-rush')?.recommendedMode).toBe('physics');
     expect(getScenarioDefinition('defense-gauntlet')?.recommendedMode).toBe('physics');
     expect(getScenarioDefinition('field-rel-spin')?.forceFieldRelative).toBe(true);

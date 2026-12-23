@@ -190,7 +190,7 @@ namespace FrcSim
         public double GetRobotVy() => m_client?.GetDouble(Nt4Topics.RobotVy, 0.0) ?? 0.0;
         public double GetRobotOmegaDegPerSec() => m_client?.GetDouble(Nt4Topics.RobotOmega, 0.0) ?? 0.0;
         public bool GetFieldRelative() => m_client?.GetBool(Nt4Topics.RobotFieldRelative, true) ?? true;
-        public string GetMode() => m_client?.GetString(Nt4Topics.RobotMode, "visual") ?? "visual";
+        public string GetMode() => m_client?.GetString(Nt4Topics.RobotMode, "physics") ?? "physics";
         public double GetHeartbeat() => m_client?.GetDouble(Nt4Topics.RobotHeartbeat, 0.0) ?? 0.0;
         public string GetDriveMode() => m_client?.GetString(Nt4Topics.RobotDriveMode, DriveModeUtil.ToNtString(m_driveMode)) ?? DriveModeUtil.ToNtString(m_driveMode);
         public DriveMode GetDriveModeEnum() => DriveModeUtil.ParseNtString(GetDriveMode(), m_driveMode);

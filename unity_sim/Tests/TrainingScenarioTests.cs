@@ -69,13 +69,14 @@ namespace FrcSim.Tests
                 }
             }
 
-            // Recommended modes and POVs match specification
-            Assert.Equal(SimInteractionMode.VisualOnly, TrainingScenarioCatalog.GetById("figure8").RecommendedPhysicsMode);
-            Assert.Equal(SimInteractionMode.VisualOnly, TrainingScenarioCatalog.GetById("box-dock").RecommendedPhysicsMode);
-            Assert.Equal(SimInteractionMode.VisualOnly, TrainingScenarioCatalog.GetById("field-rel-spin").RecommendedPhysicsMode);
+            // Recommended modes and POVs match specification (all 6 scenarios default to PhysicsInteraction)
+            Assert.Equal(SimInteractionMode.PhysicsInteraction, TrainingScenarioCatalog.GetById("figure8").RecommendedPhysicsMode);
+            Assert.Equal(SimInteractionMode.PhysicsInteraction, TrainingScenarioCatalog.GetById("box-dock").RecommendedPhysicsMode);
+            Assert.Equal(SimInteractionMode.PhysicsInteraction, TrainingScenarioCatalog.GetById("field-rel-spin").RecommendedPhysicsMode);
             Assert.Equal(true, TrainingScenarioCatalog.GetById("field-rel-spin").ForceFieldRelative);
             Assert.Equal(SimInteractionMode.PhysicsInteraction, TrainingScenarioCatalog.GetById("cycle-rush").RecommendedPhysicsMode);
             Assert.Equal(SimInteractionMode.PhysicsInteraction, TrainingScenarioCatalog.GetById("defense-gauntlet").RecommendedPhysicsMode);
+            Assert.Equal(SimInteractionMode.PhysicsInteraction, TrainingScenarioCatalog.GetById("blind-pov").RecommendedPhysicsMode);
             Assert.Equal(0, TrainingScenarioCatalog.GetById("blind-pov").RecommendedCameraIndex); // Red Station 1 (Key 1)
             Assert.Equal(4, TrainingScenarioCatalog.GetById("figure8").RecommendedCameraIndex); // Blue Station 2 (Key 5)
             Assert.Null(TrainingScenarioCatalog.GetById("free"));

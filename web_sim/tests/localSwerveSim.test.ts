@@ -75,4 +75,13 @@ describe('LocalSwerveSim — MAXSwerve fallback kinematics', () => {
     expect(t.vy).toBe(0);
     expect(t.omegaDegPerSec).toBe(0);
   });
+
+  it('defaults to physics mode and preserves toggling to visual mode', () => {
+    const sim = new LocalSwerveSim();
+    expect(sim.getTelemetry().mode).toBe('physics');
+    sim.setMode('visual');
+    expect(sim.getTelemetry().mode).toBe('visual');
+    sim.setMode('physics');
+    expect(sim.getTelemetry().mode).toBe('physics');
+  });
 });

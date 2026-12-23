@@ -40,7 +40,7 @@ public class Robot extends TimedRobot {
     private boolean m_fieldRelative = true;
     private DriveMode m_driveMode = DriveMode.SWERVE_FIELD;
     private SpeedProfile m_speedProfile = SpeedProfile.STANDARD;
-    private String m_mode = Constants.Simulation.kModeVisual;
+    private String m_mode = Constants.Simulation.kModePhysics;
 
     private String m_lastControlDriveModeRaw = null;
     private Boolean m_lastInputFieldRelative = null;

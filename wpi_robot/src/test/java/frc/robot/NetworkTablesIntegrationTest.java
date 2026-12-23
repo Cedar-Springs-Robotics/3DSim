@@ -124,6 +124,11 @@ class NetworkTablesIntegrationTest {
         StringPublisher modePub = sim.getStringTopic("control/mode").publish();
 
         try {
+            // 0. Verify Robot defaults to "physics" mode out of the box before any client overrides control/mode
+            assertEquals("physics", m_robot.getMode(), "Robot should default to physics mode");
+            tickUntil(() -> "physics".equals(modeSub.get()), kPollTimeoutMs, "default mode=physics telemetry");
+            assertEquals("physics", modeSub.get(), "Published default mode should be physics");
+
             // 1. Run 25 real-time 50 Hz ticks (~500 ms) while commanding diagonal + rotation drive
             inVxPub.set(2.0);
             inVyPub.set(1.0);

@@ -768,7 +768,8 @@ export class Nt4Client {
 
   public readTelemetry(fallback: RobotTelemetry): RobotTelemetry {
     const modeStr = this.getString('/sim/robot/mode', fallback.mode);
-    const mode: SimMode = modeStr === 'physics' ? 'physics' : 'visual';
+    const mode: SimMode =
+      modeStr === 'visual' ? 'visual' : modeStr === 'physics' ? 'physics' : fallback.mode;
 
     return {
       x: this.getNumber('/sim/robot/x', fallback.x),

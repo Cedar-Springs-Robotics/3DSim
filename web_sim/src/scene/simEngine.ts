@@ -85,7 +85,7 @@ export class SimEngine {
   public readonly scoringVisuals: ScoringVisuals;
 
   private container: HTMLElement;
-  private mode: SimMode = 'visual';
+  private mode: SimMode = 'physics';
   private alliance: AllianceColor = 'blue';
   private latestTelemetry: RobotTelemetry;
   private latestMatchState: MatchStateSnapshot;

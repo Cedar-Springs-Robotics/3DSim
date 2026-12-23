@@ -19,7 +19,7 @@ namespace FrcSim
         public Transform[] swerveModules;
 
         [Header("Simulation Mode")]
-        public bool usePhysicsMode = false;
+        public bool usePhysicsMode = true;
         public float interpSpeed = 12f;
         public float maxPhysicsDriveSpeedMps = 6.0f;
         public bool syncRemoteModeFromNt = true;

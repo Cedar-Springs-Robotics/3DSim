@@ -168,6 +168,9 @@
 
         <div class="right-stack">
           <div class="action-strip">
+            <button id="btn-mode-toggle" type="button" class="pill-btn mode-pill mode-physics">
+              PHYSICS INTERACTION (P)
+            </button>
             <button id="btn-match-panel" type="button" class="pill-btn match-btn">
               Match &amp; Auton (M)
             </button>
@@ -176,9 +179,6 @@
             </button>
             <button id="btn-training-drawer" type="button" class="pill-btn training-btn">
               Training Drills (T)
-            </button>
-            <button id="btn-mode-toggle" type="button" class="pill-btn mode-pill mode-visual">
-              VISUAL ONLY (P)
             </button>
             <button id="btn-field-rel" type="button" class="pill-btn active-blue">
               FIELD-REL (F)
@@ -309,19 +309,6 @@
         <canvas id="minimap-canvas" class="minimap-canvas"></canvas>
       </aside>
 
-      <!-- First-Time Interactive Onboarding Quick-Start Card -->
-      <aside class="glass-card onboarding-card hidden" id="onboarding-card" aria-label="Quick-Start Guide">
-        <div class="onboarding-header">
-          <span class="onboarding-title">Quick Start — FRC MAXSwerve 3D</span>
-          <button id="btn-onboarding-dismiss" type="button" class="small-btn accent-subtle">Got it</button>
-        </div>
-        <ol class="onboarding-steps">
-          <li><strong>Drive</strong> with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> + <kbd>Q</kbd><kbd>E</kbd>, USB Gamepad, or Touch Pad (<kbd>G</kbd> switches modes).</li>
-          <li><strong>Switch POVs</strong> with <kbd>1</kbd>–<kbd>6</kbd> Alliance Stations, <kbd>R</kbd> Robot FPV, or <kbd>0</kbd> Free Orbit.</li>
-          <li><strong>Train &amp; Compete</strong> — press <kbd>T</kbd> for 6 Training Drills (with PB Ghost!) or <kbd>M</kbd> for Match &amp; Custom Auto.</li>
-        </ol>
-      </aside>
-
       <!-- Bottom Row: Camera Switcher + Compact Controls Hint -->
       <div class="hud-bottom">
         <div class="glass-card cam-bar-wrap">
@@ -370,6 +357,19 @@
         </div>
       </div>
     </div>
+
+    <!-- First-Time Interactive Onboarding Quick-Start Card (top-level so z-index sits cleanly above touch controls) -->
+    <aside class="glass-card onboarding-card hidden" id="onboarding-card" aria-label="Quick-Start Guide">
+      <div class="onboarding-header">
+        <span class="onboarding-title">Quick Start — FRC MAXSwerve 3D</span>
+        <button id="btn-onboarding-dismiss" type="button" class="small-btn accent-subtle">Got it</button>
+      </div>
+      <ol class="onboarding-steps">
+        <li><strong>Drive</strong> with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> + <kbd>Q</kbd><kbd>E</kbd>, USB Gamepad, or Touch Pad (<kbd>G</kbd> switches modes).</li>
+        <li><strong>Switch POVs</strong> with <kbd>1</kbd>–<kbd>6</kbd> Alliance Stations, <kbd>R</kbd> Robot FPV, or <kbd>0</kbd> Free Orbit.</li>
+        <li><strong>Train &amp; Compete</strong> — press <kbd>T</kbd> for 6 Training Drills (with PB Ghost!) or <kbd>M</kbd> for Match &amp; Custom Auto.</li>
+      </ol>
+    </aside>
 
     <!-- Feature 4: Gamepad Mapping Visualizer & Live Calibration Modal -->
     <div class="modal-backdrop hidden" id="gamepad-modal-backdrop">

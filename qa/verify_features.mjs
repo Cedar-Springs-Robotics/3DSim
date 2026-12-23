@@ -745,12 +745,104 @@ async function testMobileTouchControls(browser, errors, report) {
   attachStrictErrorListeners(page, 'mobile-touch', errors);
 
   await page.goto(WEB_URL, { waitUntil: 'networkidle' });
-  await waitForLiveSim(page);
+  await waitForLiveSim(page, { dismissOnboarding: false });
 
-  // Clean baseline
+  // Verify fresh-localStorage mobile onboarding card has ZERO overlap with touch controls & Got it is tappable!
+  const mobileInitAudit = await page.evaluate(() => {
+    const card = document.getElementById('onboarding-card');
+    const dismissBtn = document.getElementById('btn-onboarding-dismiss');
+    const touchEl = document.getElementById('touch-controls-overlay');
+    const modeBtn = document.getElementById('btn-mode-toggle');
+    const touchStyle = touchEl ? getComputedStyle(touchEl) : null;
+    const cardRect = card ? card.getBoundingClientRect() : null;
+    const dismissRect = dismissBtn ? dismissBtn.getBoundingClientRect() : null;
+    const modeRect = modeBtn ? modeBtn.getBoundingClientRect() : null;
+    const hitEl = dismissRect
+      ? document.elementFromPoint(dismissRect.x + dismissRect.width / 2, dismissRect.y + dismissRect.height / 2)
+      : null;
+    return {
+      defaultMode: window.__FRC_SIM__.getState().mode,
+      onboardingVisible: card ? !card.classList.contains('hidden') : false,
+      bodyHasOnboardingOpen: document.body.classList.contains('onboarding-open'),
+      touchOpacity: touchStyle?.opacity,
+      touchPointerEvents: touchStyle?.pointerEvents,
+      cardRect: cardRect ? { x: cardRect.x, y: cardRect.y, w: cardRect.width, h: cardRect.height } : null,
+      dismissHitId: hitEl?.id || hitEl?.closest('button')?.id || null,
+      modeText: modeBtn?.textContent?.trim() || '',
+      modeRightEdge: modeRect ? modeRect.right : 9999,
+      innerWidth: window.innerWidth,
+    };
+  });
+  assert(
+    mobileInitAudit.defaultMode === 'physics',
+    `Expected mobile default mode 'physics', got '${mobileInitAudit.defaultMode}'`
+  );
+  assert(mobileInitAudit.onboardingVisible, 'Mobile Quick Start card did not render on fresh localStorage');
+  assert(
+    mobileInitAudit.bodyHasOnboardingOpen &&
+      mobileInitAudit.touchOpacity === '0' &&
+      mobileInitAudit.touchPointerEvents === 'none',
+    `Touch overlay must hide while mobile Quick Start is open: ${JSON.stringify(mobileInitAudit)}`
+  );
+  assert(
+    mobileInitAudit.dismissHitId === 'btn-onboarding-dismiss',
+    `Mobile Got it button is obstructed! hit element=${mobileInitAudit.dismissHitId}`
+  );
+  assert(
+    mobileInitAudit.modeRightEdge <= mobileInitAudit.innerWidth && mobileInitAudit.modeText.includes('PHYSICS'),
+    `Mobile PHYSICS (P) pill should be immediately visible without scrolling: ${JSON.stringify(mobileInitAudit)}`
+  );
+  await page.locator('#btn-onboarding-dismiss').click();
+  await sleep(200);
+  const afterDismiss = await page.evaluate(() => {
+    const touchEl = document.getElementById('touch-controls-overlay');
+    const style = touchEl ? getComputedStyle(touchEl) : null;
+    return {
+      onboardingHidden: document.getElementById('onboarding-card')?.classList.contains('hidden'),
+      bodyHasOnboardingOpen: document.body.classList.contains('onboarding-open'),
+      touchOpacity: style?.opacity,
+    };
+  });
+  assert(
+    afterDismiss.onboardingHidden && !afterDismiss.bodyHasOnboardingOpen && afterDismiss.touchOpacity === '1',
+    `Mobile touch controls did not reappear after dismissing onboarding: ${JSON.stringify(afterDismiss)}`
+  );
+  console.log(
+    `[qa-feat] Mobile 390x844 Onboarding & Mode Pill PASS (mode='${mobileInitAudit.modeText}', unobstructed Got it, touch hidden until dismiss).`
+  );
+
+  // Verify default physics mode solidly blocks robot at Blue Stage Truss pillar (5.15, 1.98) on mobile!
   await page.evaluate(() => {
     window.__FRC_SIM__.resetMatch();
-    window.__FRC_SIM__.setMode('visual');
+    window.__FRC_SIM__.setDriveMode('swerve-field');
+    window.__FRC_SIM__.setSpeedProfile('standard');
+    window.__FRC_SIM__.setMiniMapVisible(false);
+    window.__FRC_SIM__.setTouchControlsVisible(true);
+    window.__FRC_SIM__.startTeleop();
+    window.__FRC_SIM__.reset(3.8, 1.98, 0);
+  });
+  await sleep(300);
+  await page.evaluate(() => window.__FRC_SIM__.setTouchInput(0, 1.0, 0, 0));
+  await sleep(1100);
+  await page.evaluate(() => window.__FRC_SIM__.setTouchInput(0, 0, 0, 0));
+  await sleep(200);
+  const mobilePillarSt = await getState(page);
+  const mobilePillarDist = Math.hypot(
+    mobilePillarSt.renderedPose.wpiX - 5.15,
+    mobilePillarSt.renderedPose.wpiY - 1.98
+  );
+  assert(
+    mobilePillarSt.mode === 'physics' && mobilePillarDist >= 0.45 && mobilePillarSt.renderedPose.wpiX < 4.75,
+    `Mobile touch drive entered Stage Truss pillar! mode=${mobilePillarSt.mode}, pos=(${mobilePillarSt.renderedPose.wpiX}, ${mobilePillarSt.renderedPose.wpiY}), dist=${mobilePillarDist}`
+  );
+  console.log(
+    `[qa-feat] Mobile Default Physics Stage Truss Collision PASS (dist=${mobilePillarDist.toFixed(2)}m, x=${mobilePillarSt.renderedPose.wpiX.toFixed(2)}m).`
+  );
+
+  // Clean baseline for multi-mode touch stick verification
+  await page.evaluate(() => {
+    window.__FRC_SIM__.resetMatch();
+    window.__FRC_SIM__.setMode('physics');
     window.__FRC_SIM__.setDriveMode('swerve-field');
     window.__FRC_SIM__.setSpeedProfile('standard');
     window.__FRC_SIM__.setMiniMapVisible(false);

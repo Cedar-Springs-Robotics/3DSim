@@ -293,7 +293,7 @@ MonoBehaviour:
   robotProxy: {fileID: 0}
   swerveVisualizer: {fileID: 0}
   swerveModules: []
-  usePhysicsMode: 0
+  usePhysicsMode: 1
   interpSpeed: 12
   syncRemoteModeFromNt: 1
 --- !u!1 &400

@@ -157,7 +157,7 @@ export const TRAINING_SCENARIOS: ReadonlyArray<ScenarioDefinition> = [
     coachingTip: 'Feather WASD smoothly through turns — clipping a pylon adds +2.0s!',
     startPose: { wpiX: 2.5, wpiY: 4.115, headingDeg: 0 },
     recommendedCamera: 'blue-center',
-    recommendedMode: 'visual',
+    recommendedMode: 'physics',
     gates: [
       { id: 'f8-1', label: 'Blue Upper Entry', wpiX: 4.2, wpiY: 5.45, headingDeg: 25, radiusM: 0.78 },
       { id: 'f8-2', label: 'Blue Upper Exit', wpiX: 6.8, wpiY: 5.45, headingDeg: -35, radiusM: 0.78 },
@@ -189,7 +189,7 @@ export const TRAINING_SCENARIOS: ReadonlyArray<ScenarioDefinition> = [
     coachingTip: 'Hold Shift for Precision Mode — match the green chevron and stop steady for 0.75s!',
     startPose: { wpiX: 2.0, wpiY: 4.115, headingDeg: 0 },
     recommendedCamera: 'blue-center',
-    recommendedMode: 'visual',
+    recommendedMode: 'physics',
     gates: [],
     docks: [
       {
@@ -254,7 +254,7 @@ export const TRAINING_SCENARIOS: ReadonlyArray<ScenarioDefinition> = [
     coachingTip: 'Hold Q or E while steering WASD around the circle — Field-Relative keeps translation locked!',
     startPose: { wpiX: 5.43, wpiY: 4.115, headingDeg: 0 },
     recommendedCamera: 'blue-center',
-    recommendedMode: 'visual',
+    recommendedMode: 'physics',
     forceFieldRelative: true,
     gates: buildOrbitalGates(8.23, 4.115, 2.8),
     docks: [],
@@ -366,7 +366,7 @@ export const TRAINING_SCENARIOS: ReadonlyArray<ScenarioDefinition> = [
     coachingTip: 'Driving from far Red Station 1! Press R anytime for Robot-Mounted POV behind trusses.',
     startPose: { wpiX: 2.2, wpiY: 1.8, headingDeg: 0 },
     recommendedCamera: 'red-left',
-    recommendedMode: 'visual',
+    recommendedMode: 'physics',
     gates: [
       { id: 'blind-1', label: 'Blue Wing Approach', wpiX: 5.2, wpiY: 3.6, headingDeg: 0, radiusM: 0.8 },
       { id: 'blind-2', label: 'Midfield South', wpiX: 8.23, wpiY: 1.8, headingDeg: 90, radiusM: 0.8 },
@@ -424,7 +424,7 @@ export function listScenarioMetadata(): ScenarioMetadata[] {
     skillTag: 'Open Field',
     description: 'Open FRC arena with all 10 dynamic 5 kg game pieces and unrestricted driving.',
     recommendedCamera: 'overhead',
-    recommendedMode: 'visual',
+    recommendedMode: 'physics',
     medals: null,
   };
   return [

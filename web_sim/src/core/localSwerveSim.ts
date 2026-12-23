@@ -40,7 +40,7 @@ export class LocalSwerveSim {
   private fieldRelative = true;
   private driveMode: DriveMode = 'swerve-field';
   private speedProfile: SpeedProfile = 'standard';
-  private mode: SimMode = 'visual';
+  private mode: SimMode = 'physics';
   private simTimeSec = 0;
 
   private moduleAnglesRad: [number, number, number, number] = [0, 0, 0, 0];

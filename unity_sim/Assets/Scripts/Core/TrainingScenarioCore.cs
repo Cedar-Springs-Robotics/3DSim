@@ -533,7 +533,7 @@ namespace FrcSim.Core
                 description: "Weave a clean Figure-8 through 8 sequential gates around two midfield pylons without clipping either cone.",
                 startPose: new WpiPose2D(2.5, 4.115, 0.0),
                 recommendedCameraIndex: 4, // Key 5: Blue Station 2
-                recommendedPhysicsMode: SimInteractionMode.VisualOnly,
+                recommendedPhysicsMode: SimInteractionMode.PhysicsInteraction,
                 forceFieldRelative: null,
                 checkpoints: new[]
                 {
@@ -573,7 +573,7 @@ namespace FrcSim.Core
                 description: "Dock squarely on 4 floor pads within 0.35 m and +/-14 deg at <0.35 m/s, holding 0.75 s each.",
                 startPose: new WpiPose2D(2.0, 4.115, 0.0),
                 recommendedCameraIndex: 4, // Key 5: Blue Station 2
-                recommendedPhysicsMode: SimInteractionMode.VisualOnly,
+                recommendedPhysicsMode: SimInteractionMode.PhysicsInteraction,
                 forceFieldRelative: null,
                 checkpoints: Array.Empty<CheckpointGateDef>(),
                 dockZones: new[]
@@ -620,7 +620,7 @@ namespace FrcSim.Core
                 description: "Orbit the central pylon through 6 checkpoints while continuously spinning at least 360 deg in Field-Relative mode.",
                 startPose: new WpiPose2D(5.43, 4.115, 0.0),
                 recommendedCameraIndex: 4, // Key 5: Blue Station 2
-                recommendedPhysicsMode: SimInteractionMode.VisualOnly,
+                recommendedPhysicsMode: SimInteractionMode.PhysicsInteraction,
                 forceFieldRelative: true,
                 checkpoints: gates,
                 dockZones: Array.Empty<DockZoneDef>(),
@@ -727,7 +727,7 @@ namespace FrcSim.Core
                 description: "Drive from the far Red Station 1 perspective across midfield cones through 4 gates and finish with a precision dock.",
                 startPose: new WpiPose2D(2.2, 1.8, 0.0),
                 recommendedCameraIndex: 0, // Key 1: Red Station 1 (far end!)
-                recommendedPhysicsMode: SimInteractionMode.VisualOnly,
+                recommendedPhysicsMode: SimInteractionMode.PhysicsInteraction,
                 forceFieldRelative: null,
                 checkpoints: new[]
                 {
