@@ -37,10 +37,12 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Set up Python 3
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Ensure Python 3 is available
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update && apt-get install -y --no-install-recommends python3
+          fi
+          python3 --version
 
       - name: Verify sample CAD GLB assets (with python3 -O)
         run: |
