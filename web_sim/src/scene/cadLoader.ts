@@ -1,0 +1,167 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { CAD_ROTATION_EULER, CAD_SCALE_FACTORS } from '../core/constants';
+import type { CadRotationPreset, CadScalePreset, CadTransformConfig } from '../core/types';
+
+export interface CadLoadResult {
+  fileName: string;
+  meshCount: number;
+  sizeMeters: { x: number; y: number; z: number };
+}
+
+/**
+ * Handles Fusion 360 / Onshape `.glb` & `.gltf` CAD import into the robot visual slot,
+ * with unit scale presets (`meters`, `millimeters`, `inches`), orientation presets
+ * (`y-up`, `z-up`, `yaw-90`), automatic centering/grounding above the carpet, and clean reset.
+ */
+export class CadLoaderController {
+  private loader = new GLTFLoader();
+  private defaultChassis: THREE.Group;
+  private customCadSlot: THREE.Group;
+  private loadedModel: THREE.Object3D | null = null;
+  private fileName: string | null = null;
+  private config: CadTransformConfig = {
+    scalePreset: 'meters',
+    rotationPreset: 'y-up',
+  };
+
+  constructor(defaultChassis: THREE.Group, customCadSlot: THREE.Group) {
+    this.defaultChassis = defaultChassis;
+    this.customCadSlot = customCadSlot;
+  }
+
+  public getStatus(): {
+    loaded: boolean;
+    fileName: string | null;
+    scalePreset: CadScalePreset;
+    rotationPreset: CadRotationPreset;
+  } {
+    return {
+      loaded: this.loadedModel !== null,
+      fileName: this.fileName,
+      scalePreset: this.config.scalePreset,
+      rotationPreset: this.config.rotationPreset,
+    };
+  }
+
+  public setScalePreset(scalePreset: CadScalePreset): void {
+    this.config.scalePreset = scalePreset;
+    this.applyTransform();
+  }
+
+  public setRotationPreset(rotationPreset: CadRotationPreset): void {
+    this.config.rotationPreset = rotationPreset;
+    this.applyTransform();
+  }
+
+  public async loadFromFile(file: File): Promise<CadLoadResult> {
+    const buffer = await file.arrayBuffer();
+    const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+      this.loader.parse(
+        buffer,
+        '',
+        (parsed) => resolve(parsed),
+        (err) => reject(err instanceof Error ? err : new Error(String(err))),
+      );
+    });
+    return this.mountParsedScene(gltf.scene, file.name);
+  }
+
+  public async loadFromUrl(url: string): Promise<CadLoadResult> {
+    const gltf = await this.loader.loadAsync(url);
+    const name = url.split('/').pop() || url;
+    return this.mountParsedScene(gltf.scene, name);
+  }
+
+  public mountScene(sceneRoot: THREE.Object3D, fileName: string): CadLoadResult {
+    return this.mountParsedScene(sceneRoot, fileName);
+  }
+
+  private mountParsedScene(sceneRoot: THREE.Object3D, fileName: string): CadLoadResult {
+    this.clearCustomCad();
+
+    let meshCount = 0;
+    sceneRoot.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        meshCount += 1;
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+    });
+
+    this.loadedModel = sceneRoot;
+    this.fileName = fileName;
+    this.defaultChassis.visible = false;
+
+    const size = this.applyTransform();
+    return {
+      fileName,
+      meshCount,
+      sizeMeters: size,
+    };
+  }
+
+  private applyTransform(): { x: number; y: number; z: number } {
+    if (!this.loadedModel) return { x: 0, y: 0, z: 0 };
+
+    const scale = CAD_SCALE_FACTORS[this.config.scalePreset];
+    const euler = CAD_ROTATION_EULER[this.config.rotationPreset];
+
+    // Detach before computing Box3 so parent robot.root world position & yaw
+    // NEVER pollute the CAD mesh's local-space bounding box!
+    if (this.loadedModel.parent) {
+      this.loadedModel.parent.remove(this.loadedModel);
+    }
+
+    this.loadedModel.position.set(0, 0, 0);
+    this.loadedModel.rotation.set(euler.x, euler.y, euler.z);
+    this.loadedModel.scale.setScalar(scale);
+    this.loadedModel.updateMatrixWorld(true);
+
+    // Compute pure local-space AABB, center X/Z at robot origin, and seat bottom at +0.04 m
+    const box = new THREE.Box3().setFromObject(this.loadedModel);
+    let resultSize = { x: 0, y: 0, z: 0 };
+    if (!box.isEmpty()) {
+      const center = new THREE.Vector3();
+      const size = new THREE.Vector3();
+      box.getCenter(center);
+      box.getSize(size);
+
+      this.loadedModel.position.set(
+        -center.x,
+        -box.min.y + 0.04,
+        -center.z,
+      );
+      resultSize = { x: size.x, y: size.y, z: size.z };
+    }
+
+    // Re-attach cleanly under customCadSlot
+    this.customCadSlot.add(this.loadedModel);
+    this.loadedModel.updateMatrixWorld(true);
+    return resultSize;
+  }
+
+  public resetToDefault(): void {
+    this.clearCustomCad();
+    this.defaultChassis.visible = true;
+  }
+
+  private clearCustomCad(): void {
+    if (this.loadedModel) {
+      this.customCadSlot.remove(this.loadedModel);
+      this.loadedModel.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh) {
+          mesh.geometry?.dispose();
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach((m) => m.dispose());
+          } else {
+            mesh.material?.dispose();
+          }
+        }
+      });
+      this.loadedModel = null;
+    }
+    this.fileName = null;
+  }
+}

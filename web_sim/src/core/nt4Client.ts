@@ -1,0 +1,649 @@
+import { decodeMulti } from '@msgpack/msgpack';
+import { DEFAULT_NT4_URL } from './constants';
+import type { DriveCommand, RobotTelemetry, SimMode } from './types';
+
+export const NT4_SUBPROTOCOLS = [
+  'v4.1.networktables.first.wpi.edu',
+  'networktables.first.wpi.edu',
+] as const;
+
+export const NT4_TYPE_CODE = {
+  boolean: 0,
+  double: 1,
+  int: 2,
+  float: 3,
+  string: 4,
+  raw: 5,
+} as const;
+
+export type Nt4PublishType = 'boolean' | 'double' | 'int' | 'float' | 'string';
+
+export interface Nt4BinaryFrame {
+  topicId: number;
+  timestampUs: number;
+  typeCode: number;
+  value: unknown;
+}
+
+export interface Nt4AnnounceParams {
+  name: string;
+  id: number;
+  type: string;
+  pubuid?: number;
+  properties?: Record<string, unknown>;
+}
+
+export interface Nt4ControlMessage {
+  method: string;
+  params: Record<string, unknown>;
+}
+
+/**
+ * Encodes an integer into MessagePack bytes (supports negative fixint, positive fixint, uint8/16/32/64, int32).
+ */
+function writeMsgPackInt(out: number[], value: number): void {
+  const v = Math.trunc(value);
+  if (v >= 0) {
+    if (v <= 0x7f) {
+      out.push(v);
+    } else if (v <= 0xff) {
+      out.push(0xcc, v);
+    } else if (v <= 0xffff) {
+      out.push(0xcd, (v >>> 8) & 0xff, v & 0xff);
+    } else if (v <= 0xffffffff) {
+      out.push(0xce, (v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff);
+    } else {
+      // uint64
+      const hi = Math.floor(v / 0x100000000);
+      const lo = v >>> 0;
+      out.push(
+        0xcf,
+        (hi >>> 24) & 0xff,
+        (hi >>> 16) & 0xff,
+        (hi >>> 8) & 0xff,
+        hi & 0xff,
+        (lo >>> 24) & 0xff,
+        (lo >>> 16) & 0xff,
+        (lo >>> 8) & 0xff,
+        lo & 0xff,
+      );
+    }
+  } else if (v >= -32) {
+    out.push(v & 0xff);
+  } else if (v >= -128) {
+    out.push(0xd0, v & 0xff);
+  } else if (v >= -32768) {
+    out.push(0xd1, (v >> 8) & 0xff, v & 0xff);
+  } else {
+    out.push(0xd2, (v >> 24) & 0xff, (v >> 16) & 0xff, (v >> 8) & 0xff, v & 0xff);
+  }
+}
+
+function writeMsgPackFloat64(out: number[], value: number): void {
+  const buf = new ArrayBuffer(8);
+  new DataView(buf).setFloat64(0, value, false);
+  const bytes = new Uint8Array(buf);
+  out.push(0xcb, ...bytes);
+}
+
+function writeMsgPackFloat32(out: number[], value: number): void {
+  const buf = new ArrayBuffer(4);
+  new DataView(buf).setFloat32(0, value, false);
+  const bytes = new Uint8Array(buf);
+  out.push(0xca, ...bytes);
+}
+
+function writeMsgPackString(out: number[], value: string): void {
+  const utf8 = new TextEncoder().encode(value);
+  const len = utf8.length;
+  if (len <= 31) {
+    out.push(0xa0 | len);
+  } else if (len <= 0xff) {
+    out.push(0xd9, len);
+  } else if (len <= 0xffff) {
+    out.push(0xda, (len >>> 8) & 0xff, len & 0xff);
+  } else {
+    out.push(0xdb, (len >>> 24) & 0xff, (len >>> 16) & 0xff, (len >>> 8) & 0xff, len & 0xff);
+  }
+  for (let i = 0; i < len; i++) {
+    out.push(utf8[i]);
+  }
+}
+
+/**
+ * Encodes a single NT4 v4.1 binary frame `[topicId, timestampUs, typeCode, value]`
+ * using strict IEEE-754 float64 for `double` (typeCode 1) so WPILib `ntcore` always
+ * accepts integer-valued doubles like `0` or `1` without type mismatch.
+ */
+export function encodeNt4BinaryFrame(frame: Nt4BinaryFrame): Uint8Array {
+  const out: number[] = [];
+  // 4-element fixarray: 0x94
+  out.push(0x94);
+  writeMsgPackInt(out, frame.topicId);
+  writeMsgPackInt(out, frame.timestampUs);
+  writeMsgPackInt(out, frame.typeCode);
+
+  switch (frame.typeCode) {
+    case NT4_TYPE_CODE.boolean:
+      out.push(frame.value ? 0xc3 : 0xc2);
+      break;
+    case NT4_TYPE_CODE.double:
+      writeMsgPackFloat64(out, Number(frame.value));
+      break;
+    case NT4_TYPE_CODE.int:
+      writeMsgPackInt(out, Number(frame.value));
+      break;
+    case NT4_TYPE_CODE.float:
+      writeMsgPackFloat32(out, Number(frame.value));
+      break;
+    case NT4_TYPE_CODE.string:
+      writeMsgPackString(out, String(frame.value));
+      break;
+    default:
+      writeMsgPackFloat64(out, Number(frame.value));
+      break;
+  }
+
+  return new Uint8Array(out);
+}
+
+/**
+ * Decodes one or more concatenated NT4 v4.1 MessagePack binary frames
+ * from a single WebSocket binary payload.
+ */
+export function decodeNt4BinaryFrames(data: Uint8Array): Nt4BinaryFrame[] {
+  const frames: Nt4BinaryFrame[] = [];
+  for (const item of decodeMulti(data)) {
+    if (Array.isArray(item) && item.length >= 4) {
+      frames.push({
+        topicId: Number(item[0]),
+        timestampUs: Number(item[1]),
+        typeCode: Number(item[2]),
+        value: item[3],
+      });
+    }
+  }
+  return frames;
+}
+
+export function buildSubscribeMessage(
+  topics: string[],
+  subuid: number,
+  options: { prefix?: boolean; all?: boolean; periodic?: number } = {},
+): string {
+  return JSON.stringify([
+    {
+      method: 'subscribe',
+      params: {
+        topics,
+        subuid,
+        options: {
+          prefix: options.prefix ?? true,
+          all: options.all ?? false,
+          periodic: options.periodic ?? 0.02,
+        },
+      },
+    },
+  ]);
+}
+
+export function buildPublishMessage(
+  name: string,
+  pubuid: number,
+  type: Nt4PublishType,
+): string {
+  return JSON.stringify([
+    {
+      method: 'publish',
+      params: {
+        name,
+        pubuid,
+        type,
+        properties: {},
+      },
+    },
+  ]);
+}
+
+export function resolveInitialNt4Url(): string {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('nt');
+    if (fromQuery && fromQuery.trim().length > 0) {
+      return fromQuery.trim();
+    }
+  }
+  const fromEnv =
+    typeof import.meta !== 'undefined' && import.meta.env
+      ? (import.meta.env.VITE_NT4_URL as string | undefined)
+      : undefined;
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv.trim();
+  }
+  return DEFAULT_NT4_URL;
+}
+
+interface PublisherRecord {
+  name: string;
+  pubuid: number;
+  type: Nt4PublishType;
+  typeCode: number;
+}
+
+/**
+ * Official WPILib NT4 v4.1 Browser WebSocket Client.
+ * - Subscribes to `/sim/` with prefix:true at 50 Hz
+ * - Publishes `/sim/input/*` and `/sim/control/*`
+ * - Performs NT4 RTT timestamp sync (topicId = -1)
+ * - Auto-reconnects cleanly with zero console spam
+ */
+export class Nt4Client {
+  private url: string;
+  private ws: WebSocket | null = null;
+  private connected = false;
+  private disposed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
+
+  private topicIdToName = new Map<number, string>();
+  private topicValues = new Map<string, unknown>();
+  private publishers = new Map<string, PublisherRecord>();
+  private nextPubUid = 100;
+  private resetCounter = 0;
+
+  // Timestamp synchronization (microseconds)
+  private serverTimeOffsetUs = 0;
+  private hasTimeSync = false;
+  private lastSentTimestampUs = 0;
+
+  // Telemetry rate measurement (rolling 1-second window of heartbeat/pose frames)
+  private telemetryTimestampsMs: number[] = [];
+  private receivedLivePose = false;
+  private lastPoseRxMs = 0;
+
+  private onStatusChange?: (connected: boolean) => void;
+
+  constructor(url?: string, onStatusChange?: (connected: boolean) => void) {
+    this.url = url || resolveInitialNt4Url();
+    this.onStatusChange = onStatusChange;
+
+    // Register standard published topics up front
+    this.registerPublisher('/sim/input/vx', 'double');
+    this.registerPublisher('/sim/input/vy', 'double');
+    this.registerPublisher('/sim/input/omega', 'double');
+    this.registerPublisher('/sim/input/fieldRelative', 'boolean');
+    this.registerPublisher('/sim/control/reset', 'double');
+    this.registerPublisher('/sim/control/resetX', 'double');
+    this.registerPublisher('/sim/control/resetY', 'double');
+    this.registerPublisher('/sim/control/resetHeading', 'double');
+    this.registerPublisher('/sim/control/mode', 'string');
+  }
+
+  private registerPublisher(name: string, type: Nt4PublishType): PublisherRecord {
+    const existing = this.publishers.get(name);
+    if (existing) return existing;
+    const rec: PublisherRecord = {
+      name,
+      pubuid: this.nextPubUid++,
+      type,
+      typeCode: NT4_TYPE_CODE[type],
+    };
+    this.publishers.set(name, rec);
+    return rec;
+  }
+
+  public getUrl(): string {
+    return this.url;
+  }
+
+  public setUrl(newUrl: string): void {
+    const trimmed = newUrl.trim();
+    if (!trimmed || trimmed === this.url) return;
+    this.url = trimmed;
+    this.reconnectNow();
+  }
+
+  public isConnected(): boolean {
+    return this.connected;
+  }
+
+  /**
+   * Returns true if connected AND we have received fresh `/sim/robot/*` data within 2 seconds.
+   */
+  public hasLiveTelemetry(): boolean {
+    if (!this.connected || !this.receivedLivePose) return false;
+    return performance.now() - this.lastPoseRxMs < 2000;
+  }
+
+  public getTelemetryHz(): number {
+    const now = performance.now();
+    while (
+      this.telemetryTimestampsMs.length > 0 &&
+      now - this.telemetryTimestampsMs[0] > 1000
+    ) {
+      this.telemetryTimestampsMs.shift();
+    }
+    return this.telemetryTimestampsMs.length;
+  }
+
+  public start(): void {
+    this.disposed = false;
+    this.connect();
+  }
+
+  public reconnectNow(): void {
+    this.clearTimers();
+    if (this.ws) {
+      const old = this.ws;
+      this.ws = null;
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
+      try {
+        old.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+    this.setConnected(false);
+    if (!this.disposed) {
+      this.connect();
+    }
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.clearTimers();
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+    this.setConnected(false);
+  }
+
+  private clearTimers(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.syncTimer !== null) {
+      clearInterval(this.syncTimer);
+      this.syncTimer = null;
+    }
+  }
+
+  private setConnected(state: boolean): void {
+    if (this.connected !== state) {
+      this.connected = state;
+      if (!state) {
+        this.receivedLivePose = false;
+        this.telemetryTimestampsMs = [];
+      }
+      this.onStatusChange?.(state);
+    }
+  }
+
+  private connect(): void {
+    if (this.disposed || typeof WebSocket === 'undefined') return;
+
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(this.url, [...NT4_SUBPROTOCOLS]);
+    } catch {
+      this.scheduleReconnect();
+      return;
+    }
+    socket.binaryType = 'arraybuffer';
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.topicIdToName.clear();
+      this.hasTimeSync = false;
+      this.lastSentTimestampUs = 0;
+      this.setConnected(true);
+
+      // 1. Subscribe to all `/sim/` topics at 50 Hz
+      socket.send(buildSubscribeMessage(['/sim/'], 1, { prefix: true, all: false, periodic: 0.02 }));
+
+      // 2. Announce all client publishers in one JSON batch
+      const publishBatch = Array.from(this.publishers.values()).map((pub) => ({
+        method: 'publish',
+        params: {
+          name: pub.name,
+          pubuid: pub.pubuid,
+          type: pub.type,
+          properties: {},
+        },
+      }));
+      socket.send(JSON.stringify(publishBatch));
+
+      // 3. Kick off NT4 RTT timestamp sync
+      this.sendTimestampSync();
+      this.syncTimer = setInterval(() => this.sendTimestampSync(), 5000);
+    };
+
+    socket.onmessage = (event: MessageEvent) => {
+      if (this.ws !== socket) return;
+      if (typeof event.data === 'string') {
+        this.handleTextFrame(event.data);
+      } else if (event.data instanceof ArrayBuffer) {
+        this.handleBinaryFrame(new Uint8Array(event.data));
+      }
+    };
+
+    socket.onerror = () => {
+      // Handled silently by onclose reconnect so browser console stays clean when backend is offline
+    };
+
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      this.ws = null;
+      this.clearTimers();
+      this.setConnected(false);
+      this.scheduleReconnect();
+    };
+  }
+
+  private scheduleReconnect(): void {
+    if (this.disposed || this.reconnectTimer !== null) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect();
+    }, 1500);
+  }
+
+  private nowClientUs(): number {
+    return Math.round(performance.now() * 1000);
+  }
+
+  private getServerTimestampUs(): number {
+    const raw = this.hasTimeSync
+      ? Math.round(this.nowClientUs() + this.serverTimeOffsetUs)
+      : Math.round(Date.now() * 1000);
+    const monotonic = raw <= this.lastSentTimestampUs ? this.lastSentTimestampUs + 1 : raw;
+    this.lastSentTimestampUs = monotonic;
+    return monotonic;
+  }
+
+  private sendTimestampSync(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const frame = encodeNt4BinaryFrame({
+      topicId: -1,
+      timestampUs: 0,
+      typeCode: NT4_TYPE_CODE.int,
+      value: this.nowClientUs(),
+    });
+    this.ws.send(frame);
+  }
+
+  public handleTextFrame(text: string): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(parsed)) return;
+
+    for (const msg of parsed as Nt4ControlMessage[]) {
+      if (!msg || typeof msg !== 'object') continue;
+      if (msg.method === 'announce' && msg.params) {
+        const name = String(msg.params.name ?? '');
+        const id = Number(msg.params.id);
+        if (name && Number.isFinite(id)) {
+          this.topicIdToName.set(id, name);
+        }
+      } else if (msg.method === 'unannounce' && msg.params) {
+        const id = Number(msg.params.id);
+        if (Number.isFinite(id)) {
+          this.topicIdToName.delete(id);
+        }
+      }
+    }
+  }
+
+  public handleBinaryFrame(bytes: Uint8Array): void {
+    let frames: Nt4BinaryFrame[];
+    try {
+      frames = decodeNt4BinaryFrames(bytes);
+    } catch {
+      return;
+    }
+
+    const nowMs = performance.now();
+    let sawRobotTick = false;
+
+    for (const frame of frames) {
+      if (frame.topicId === -1) {
+        // RTT timestamp sync reply: [ -1, serverTimeUs, 2, clientTimeUs ]
+        const sentClientUs = Number(frame.value);
+        const nowUs = this.nowClientUs();
+        const rttUs = Math.max(0, nowUs - sentClientUs);
+        this.serverTimeOffsetUs = frame.timestampUs - nowUs + rttUs / 2;
+        this.hasTimeSync = true;
+        continue;
+      }
+
+      const name = this.topicIdToName.get(frame.topicId);
+      if (!name) continue;
+      this.topicValues.set(name, frame.value);
+
+      if (name === '/sim/robot/heartbeat' || name === '/sim/robot/x') {
+        this.receivedLivePose = true;
+        this.lastPoseRxMs = nowMs;
+      }
+      if (name === '/sim/robot/heartbeat') {
+        sawRobotTick = true;
+      }
+    }
+
+    // Fallback: if server sends /sim/robot/x without heartbeat in the same packet
+    if (!sawRobotTick) {
+      for (const frame of frames) {
+        const name = this.topicIdToName.get(frame.topicId);
+        if (name === '/sim/robot/x') {
+          sawRobotTick = true;
+          break;
+        }
+      }
+    }
+
+    if (sawRobotTick) {
+      this.telemetryTimestampsMs.push(nowMs);
+    }
+  }
+
+  public getNumber(topic: string, fallback = 0): number {
+    const val = this.topicValues.get(topic);
+    return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+  }
+
+  public getBoolean(topic: string, fallback = false): boolean {
+    const val = this.topicValues.get(topic);
+    return typeof val === 'boolean' ? val : fallback;
+  }
+
+  public getString(topic: string, fallback = ''): string {
+    const val = this.topicValues.get(topic);
+    return typeof val === 'string' ? val : fallback;
+  }
+
+  public readTelemetry(fallback: RobotTelemetry): RobotTelemetry {
+    const modeStr = this.getString('/sim/robot/mode', fallback.mode);
+    const mode: SimMode = modeStr === 'physics' ? 'physics' : 'visual';
+
+    return {
+      x: this.getNumber('/sim/robot/x', fallback.x),
+      y: this.getNumber('/sim/robot/y', fallback.y),
+      headingDeg: this.getNumber('/sim/robot/heading', fallback.headingDeg),
+      vx: this.getNumber('/sim/robot/vx', fallback.vx),
+      vy: this.getNumber('/sim/robot/vy', fallback.vy),
+      omegaDegPerSec: this.getNumber('/sim/robot/omega', fallback.omegaDegPerSec),
+      fieldRelative: this.getBoolean('/sim/robot/fieldRelative', fallback.fieldRelative),
+      mode,
+      heartbeat: this.getNumber('/sim/robot/heartbeat', fallback.heartbeat),
+      modules: [
+        {
+          angleDeg: this.getNumber('/sim/modules/0/angle', fallback.modules[0].angleDeg),
+          speedMps: this.getNumber('/sim/modules/0/speed', fallback.modules[0].speedMps),
+        },
+        {
+          angleDeg: this.getNumber('/sim/modules/1/angle', fallback.modules[1].angleDeg),
+          speedMps: this.getNumber('/sim/modules/1/speed', fallback.modules[1].speedMps),
+        },
+        {
+          angleDeg: this.getNumber('/sim/modules/2/angle', fallback.modules[2].angleDeg),
+          speedMps: this.getNumber('/sim/modules/2/speed', fallback.modules[2].speedMps),
+        },
+        {
+          angleDeg: this.getNumber('/sim/modules/3/angle', fallback.modules[3].angleDeg),
+          speedMps: this.getNumber('/sim/modules/3/speed', fallback.modules[3].speedMps),
+        },
+      ],
+    };
+  }
+
+  private publishValue(topicName: string, value: unknown): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const pub = this.publishers.get(topicName);
+    if (!pub) return;
+    const frame = encodeNt4BinaryFrame({
+      topicId: pub.pubuid,
+      timestampUs: this.getServerTimestampUs(),
+      typeCode: pub.typeCode,
+      value,
+    });
+    this.ws.send(frame);
+  }
+
+  public publishDriveCommand(cmd: DriveCommand): void {
+    this.publishValue('/sim/input/vx', cmd.vx);
+    this.publishValue('/sim/input/vy', cmd.vy);
+    this.publishValue('/sim/input/omega', cmd.omega);
+    this.publishValue('/sim/input/fieldRelative', cmd.fieldRelative);
+  }
+
+  public publishMode(mode: SimMode): void {
+    this.publishValue('/sim/control/mode', mode);
+  }
+
+  public nextResetCounter(): number {
+    const serverCounter = this.getNumber('/sim/control/reset', 0);
+    this.resetCounter = Math.max(this.resetCounter + 1, serverCounter + 1, Date.now());
+    return this.resetCounter;
+  }
+
+  public publishReset(x: number, y: number, headingDeg: number): void {
+    const counter = this.nextResetCounter();
+    this.publishValue('/sim/control/resetX', x);
+    this.publishValue('/sim/control/resetY', y);
+    this.publishValue('/sim/control/resetHeading', headingDeg);
+    this.publishValue('/sim/control/reset', counter);
+  }
+}

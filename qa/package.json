@@ -1,0 +1,16 @@
+{
+  "name": "frc-sim-qa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Strict QA, NT4 50 Hz verification, and visual/video capture suite for FRC-SIM",
+  "scripts": {
+    "probe:nt4": "node nt4_probe.mjs",
+    "verify:browser": "node verify_and_capture.mjs"
+  },
+  "dependencies": {
+    "@msgpack/msgpack": "^3.0.0",
+    "playwright-core": "^1.51.0",
+    "ws": "^8.18.0"
+  }
+}

@@ -1,0 +1,121 @@
+plugins {
+    id "java"
+    id "edu.wpi.first.GradleRIO" version "2025.3.2"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+def ROBOT_MAIN_CLASS = "frc.robot.Main"
+
+// Define my targets (RoboRIO) and artifacts (deployable files)
+deploy {
+    targets {
+        roborio(getTargetTypeClass('RoboRIO')) {
+            team = project.frc.getTeamOrDefault(9721)
+            debug = project.frc.getDebugOrDefault(false)
+
+            artifacts {
+                frcJava(getArtifactTypeClass('FRCJavaArtifact')) {
+                }
+
+                frcStaticFileDeploy(getArtifactTypeClass('FileTreeArtifact')) {
+                    files = project.fileTree('src/main/deploy')
+                    directory = '/home/lvuser/deploy'
+                    deleteOldFiles = false
+                }
+            }
+        }
+    }
+}
+
+def deployArtifact = deploy.targets.roborio.artifacts.frcJava
+
+// Set to true to use debug for JNI.
+wpi.java.debugJni = false
+
+// Enable desktop simulation support (macOS ARM64/x64, Linux, Windows).
+def includeDesktopSupport = true
+
+dependencies {
+    annotationProcessor wpi.java.deps.wpilibAnnotations()
+    implementation wpi.java.deps.wpilib()
+    implementation wpi.java.vendor.java()
+
+    roborioDebug wpi.java.deps.wpilibJniDebug(wpi.platforms.roborio)
+    roborioDebug wpi.java.vendor.jniDebug(wpi.platforms.roborio)
+
+    roborioRelease wpi.java.deps.wpilibJniRelease(wpi.platforms.roborio)
+    roborioRelease wpi.java.vendor.jniRelease(wpi.platforms.roborio)
+
+    nativeDebug wpi.java.deps.wpilibJniDebug(wpi.platforms.desktop)
+    nativeDebug wpi.java.vendor.jniDebug(wpi.platforms.desktop)
+    simulationDebug wpi.sim.enableDebug()
+
+    nativeRelease wpi.java.deps.wpilibJniRelease(wpi.platforms.desktop)
+    nativeRelease wpi.java.vendor.jniRelease(wpi.platforms.desktop)
+    simulationRelease wpi.sim.enableRelease()
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+test {
+    useJUnitPlatform()
+    systemProperty 'junit.jupiter.extensions.autodetection.enabled', 'true'
+    testLogging {
+        events "passed", "skipped", "failed"
+        showStandardStreams = false
+    }
+}
+
+// Simulation configuration: disable GUI/DriverStation extensions when SIM_HEADLESS=true
+def simHeadless = (System.getenv('SIM_HEADLESS') ?: project.findProperty('simHeadless') ?: 'false').toString().toBoolean()
+wpi.sim.addGui().defaultEnabled = !simHeadless
+wpi.sim.addDriverstation().defaultEnabled = !simHeadless
+
+// Fat JAR containing all Java dependencies and manifest
+jar {
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    from sourceSets.main.allSource
+    manifest edu.wpi.first.gradlerio.GradleRIOPlugin.javaManifest(ROBOT_MAIN_CLASS)
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+}
+
+deployArtifact.jarTask = jar
+wpi.java.configureExecutableTasks(jar)
+wpi.java.configureTestTasks(test)
+
+// Clean headless simulation task that requires ZERO GUI windows and auto-enables teleop
+tasks.register('runSim', JavaExec) {
+    group = 'Simulation'
+    description = 'Runs the WPILib MAXSwerve 50 Hz robot simulation headlessly with live NT4 server.'
+    dependsOn 'classes', 'extractReleaseNative'
+    mainClass.set(ROBOT_MAIN_CLASS)
+    classpath = sourceSets.main.runtimeClasspath
+    standardInput = System.in
+    def jniDir = layout.buildDirectory.dir('jni/release').get().asFile
+    systemProperty 'java.library.path', jniDir.absolutePath
+    environment 'LD_LIBRARY_PATH', jniDir.absolutePath
+    environment 'DYLD_LIBRARY_PATH', jniDir.absolutePath
+    environment 'SIM_HEADLESS', 'true'
+    environment 'SIM_AUTO_ENABLE', System.getenv('SIM_AUTO_ENABLE') ?: 'true'
+    if (System.getenv('NT_BIND_ADDRESS') != null) {
+        environment 'NT_BIND_ADDRESS', System.getenv('NT_BIND_ADDRESS')
+    }
+    if (System.getenv('NT4_PORT') != null) {
+        environment 'NT4_PORT', System.getenv('NT4_PORT')
+    }
+    if (System.getenv('NT3_PORT') != null) {
+        environment 'NT3_PORT', System.getenv('NT3_PORT')
+    }
+    if (System.getenv('NT_SERVER_HOST') != null) {
+        environment 'NT_SERVER_HOST', System.getenv('NT_SERVER_HOST')
+    }
+}
+
+tasks.withType(JavaCompile) {
+    options.compilerArgs.add '-XDstringConcat=inline'
+}

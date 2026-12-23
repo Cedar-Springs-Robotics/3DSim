@@ -1,0 +1,73 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+*.iml
+.vscode/.ropeproject
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Java / Gradle / WPILib
+wpi_robot/.gradle/
+wpi_robot/build/
+**/build/
+networktables.json*
+wpi_robot/simgui*.json
+*.class
+*.jar
+!wpi_robot/gradle/wrapper/gradle-wrapper.jar
+
+# Node / Web Sim / QA tooling
+node_modules/
+**/dist/
+web_sim/.vite/
+web_sim/coverage/
+qa/node_modules/
+qa/tmp*
+qa/keyframes/
+qa/videos/
+qa/test-results/
+*.tsbuildinfo
+npm-debug.log*
+
+# Unity / .NET
+unity_sim/Library/
+unity_sim/Temp/
+unity_sim/Obj/
+unity_sim/Build/
+unity_sim/Builds/
+unity_sim/Logs/
+unity_sim/MemoryCaptures/
+unity_sim/UserSettings/
+unity_sim/.vs/
+unity_sim/*.csproj
+unity_sim/*.unityproj
+unity_sim/*.user
+unity_sim/*.userprefs
+unity_sim/*.pidb
+unity_sim/*.booproj
+unity_sim/*.svd
+unity_sim/*.pdb
+unity_sim/*.mdb
+unity_sim/*.opendb
+unity_sim/*.VC.db
+**/bin/
+**/obj/
+TestResults/
+
+# Logs & runtime artifacts
+*.log
+.sim-pids/
+
+# Explicitly keep verified media and sample CAD assets tracked
+!docs/media/
+!docs/media/**
+!docs/assets/
+!docs/assets/*.glb
+!unity_sim/Assets/Models/CAD/*.glb

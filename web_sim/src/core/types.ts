@@ -1,0 +1,112 @@
+export type SimMode = 'visual' | 'physics';
+
+export type CameraId =
+  | 'red-left'
+  | 'red-center'
+  | 'red-right'
+  | 'blue-left'
+  | 'blue-center'
+  | 'blue-right'
+  | 'robot'
+  | 'overhead';
+
+export type AllianceColor = 'blue' | 'red';
+
+export type CadScalePreset = 'meters' | 'millimeters' | 'inches';
+
+export type CadRotationPreset = 'y-up' | 'z-up' | 'yaw-90';
+
+export interface CadTransformConfig {
+  scalePreset: CadScalePreset;
+  rotationPreset: CadRotationPreset;
+}
+
+export interface ModuleTelemetry {
+  /** Steer angle in degrees, CCW+ (WPILib convention) */
+  angleDeg: number;
+  /** Wheel linear speed in m/s */
+  speedMps: number;
+}
+
+export interface RobotTelemetry {
+  /** Field X in meters [0, 16.46] */
+  x: number;
+  /** Field Y in meters [0, 8.23] */
+  y: number;
+  /** Heading in degrees, CCW+, 0 = facing +X (Red wall) */
+  headingDeg: number;
+  /** Linear velocity X in m/s */
+  vx: number;
+  /** Linear velocity Y in m/s */
+  vy: number;
+  /** Angular velocity in deg/s (from NT4 /sim/robot/omega) */
+  omegaDegPerSec: number;
+  fieldRelative: boolean;
+  mode: SimMode;
+  heartbeat: number;
+  modules: [ModuleTelemetry, ModuleTelemetry, ModuleTelemetry, ModuleTelemetry];
+}
+
+export interface DriveCommand {
+  /** Forward velocity m/s (+X) */
+  vx: number;
+  /** Left strafe velocity m/s (+Y) */
+  vy: number;
+  /** CCW angular velocity rad/s */
+  omega: number;
+  fieldRelative: boolean;
+}
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface GamePieceSnapshot {
+  id: string;
+  kind: 'note' | 'cube';
+  massKg: number;
+  /** Position in WPILib coordinates (meters) */
+  wpiPosition: Vec3;
+  /** Position in Three.js world coordinates (meters) */
+  threePosition: Vec3;
+  /** Speed magnitude (m/s) */
+  speed: number;
+  /** Horizontal displacement from spawn (meters) */
+  displacementFromSpawn: number;
+}
+
+export interface SimStateSnapshot {
+  connection: {
+    connected: boolean;
+    source: 'NT4 LIVE' | 'LOCAL SIM';
+    url: string;
+    telemetryHz: number;
+    heartbeat: number;
+  };
+  mode: SimMode;
+  camera: CameraId;
+  alliance: AllianceColor;
+  fieldRelative: boolean;
+  fps: number;
+  /** Raw telemetry pose (WPILib coordinates) */
+  telemetry: RobotTelemetry;
+  /** Actual rendered robot pose (differs from telemetry when blocked by walls in physics mode) */
+  renderedPose: {
+    wpiX: number;
+    wpiY: number;
+    headingDeg: number;
+    threeX: number;
+    threeY: number;
+    threeZ: number;
+    threeYawRad: number;
+  };
+  cad: {
+    loaded: boolean;
+    fileName: string | null;
+    scalePreset: CadScalePreset;
+    rotationPreset: CadRotationPreset;
+  };
+  gamePieces: GamePieceSnapshot[];
+}

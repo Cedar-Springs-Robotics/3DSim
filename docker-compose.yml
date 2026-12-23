@@ -1,0 +1,30 @@
+services:
+  wpi-robot:
+    build:
+      context: ./wpi_robot
+      dockerfile: Dockerfile
+    container_name: frc-sim-wpi-robot
+    environment:
+      NT_BIND_ADDRESS: ""
+      NT4_PORT: "5810"
+      NT3_PORT: "1735"
+      NT_PERSIST_FILE: "/tmp/networktables.json"
+      SIM_AUTO_ENABLE: "true"
+      SIM_HEADLESS: "true"
+    ports:
+      - "${NT4_PORT:-5810}:5810"
+      - "${NT3_PORT:-1735}:1735"
+    restart: unless-stopped
+
+  web-sim:
+    build:
+      context: ./web_sim
+      dockerfile: Dockerfile
+      args:
+        VITE_NT4_URL: "${VITE_NT4_URL:-ws://127.0.0.1:5810/nt/frc-web-sim}"
+    container_name: frc-sim-web-sim
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    depends_on:
+      - wpi-robot
+    restart: unless-stopped

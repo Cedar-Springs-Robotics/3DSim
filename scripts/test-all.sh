@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# FRC MAXSwerve Simulator — Automated Test & Build Suite Runner
+# Runs wpi_robot (Gradle), web_sim (typecheck + Vitest + build), unity_sim (dotnet test),
+# and validates the sample .glb CAD asset. Exits non-zero on any failure.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+for p in /opt/homebrew/bin /opt/homebrew/sbin /usr/local/bin; do
+  if [ -d "$p" ] && [[ ":$PATH:" != *":$p:"* ]]; then
+    export PATH="$p:$PATH"
+  fi
+done
+
+# Configure Homebrew DOTNET_ROOT if present
+if [ -d "/opt/homebrew/opt/dotnet/libexec" ] && [ -z "${DOTNET_ROOT:-}" ]; then
+  export DOTNET_ROOT="/opt/homebrew/opt/dotnet/libexec"
+fi
+
+# Detect JDK 17+
+if [ -z "${JAVA_HOME:-}" ] || [ ! -x "${JAVA_HOME}/bin/java" ]; then
+  for candidate in \
+    "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
+    "/opt/homebrew/opt/openjdk@17" \
+    "/usr/local/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home" \
+    "/usr/local/opt/openjdk@17" \
+    /usr/lib/jvm/java-17-openjdk*
+  do
+    if [ -x "${candidate}/bin/java" ]; then
+      export JAVA_HOME="$candidate"
+      export PATH="${JAVA_HOME}/bin:$PATH"
+      break
+    fi
+  done
+  if [ -z "${JAVA_HOME:-}" ] && [ -x /usr/libexec/java_home ]; then
+    JH="$(/usr/libexec/java_home -v 17+ 2>/dev/null || /usr/libexec/java_home -v 17 2>/dev/null || true)"
+    if [ -n "$JH" ] && [ -x "${JH}/bin/java" ]; then
+      export JAVA_HOME="$JH"
+      export PATH="${JAVA_HOME}/bin:$PATH"
+    fi
+  fi
+fi
+
+FAILURES=0
+RESULTS=()
+
+run_suite() {
+  local label="$1"
+  shift
+  echo ""
+  echo "========================================================================"
+  echo "  [TEST SUITE] ${label}"
+  echo "========================================================================"
+  if "$@"; then
+    RESULTS+=("PASS  ${label}")
+  else
+    RESULTS+=("FAIL  ${label}")
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+test_wpi_robot() {
+  cd "${REPO_ROOT}/wpi_robot"
+  ./gradlew --no-daemon build test
+}
+
+test_web_sim() {
+  cd "${REPO_ROOT}/web_sim"
+  if [ ! -d "node_modules" ]; then
+    npm install
+  fi
+  npm run typecheck
+  npm run test
+  npm run build
+}
+
+test_unity_sim() {
+  cd "${REPO_ROOT}/unity_sim"
+  if [ -f "Tests/FrcSim.Tests.csproj" ]; then
+    dotnet test "Tests/FrcSim.Tests.csproj" --verbosity normal
+  elif [ -f "unity_sim.sln" ]; then
+    dotnet test "unity_sim.sln" --verbosity normal
+  else
+    local csproj
+    csproj="$(find . -maxdepth 3 -name '*Tests*.csproj' | head -n 1 || true)"
+    if [ -z "$csproj" ]; then
+      echo "ERROR: No .NET test project found in unity_sim/" >&2
+      return 1
+    fi
+    dotnet test "$csproj" --verbosity normal
+  fi
+}
+
+test_sample_glb() {
+  cd "${REPO_ROOT}"
+  python3 scripts/generate_sample_glb.py --check docs/assets/sample-maxswerve-cad.glb
+}
+
+run_suite "wpi_robot (Gradle build & JUnit 5 tests)" test_wpi_robot
+run_suite "web_sim (TypeScript + Vitest + Vite build)" test_web_sim
+run_suite "unity_sim (.NET C# unit & NT4 integration tests)" test_unity_sim
+run_suite "Sample CAD Asset (glTF 2.0 binary verification)" test_sample_glb
+
+echo ""
+echo "========================================================================"
+echo "  TEST SUMMARY"
+echo "========================================================================"
+for line in "${RESULTS[@]}"; do
+  echo "  ${line}"
+done
+echo "========================================================================"
+
+if [ "$FAILURES" -ne 0 ]; then
+  echo "FAILED: ${FAILURES} suite(s) failed." >&2
+  exit 1
+fi
+
+echo "ALL SUITES PASSED."
+exit 0

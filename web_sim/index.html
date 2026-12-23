@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230f172a'/%3E%3Crect x='10' y='10' width='44' height='44' rx='8' fill='none' stroke='%233b82f6' stroke-width='5'/%3E%3Cpolygon points='32,16 44,44 32,37 20,44' fill='%2338bdf8'/%3E%3C/svg%3E"
+    />
+    <title>FRC MAXSwerve 3D Simulator</title>
+  </head>
+  <body>
+    <div id="viewport"></div>
+
+    <div class="hud-layer">
+      <!-- Top Row: Telemetry (Left) + Mode & CAD Import (Right) -->
+      <div class="hud-row">
+        <section class="glass-card" id="hud-telemetry">
+          <div class="brand-row">
+            <span class="brand-title">FRC MAXSwerve 3D Sim</span>
+            <span class="fps-pill" id="hud-fps">60 FPS</span>
+          </div>
+
+          <div class="conn-row">
+            <span class="conn-badge local" id="hud-conn-badge">LOCAL SIM</span>
+            <span class="conn-meta" id="hud-conn-meta">Connecting NT4...</span>
+          </div>
+
+          <div class="nt-input-row">
+            <input
+              id="hud-nt-url"
+              type="text"
+              spellcheck="false"
+              aria-label="NT4 WebSocket URL"
+              placeholder="ws://127.0.0.1:5810/nt/frc-web-sim"
+            />
+            <button id="btn-nt-connect" type="button">Connect</button>
+          </div>
+
+          <div class="telemetry-grid">
+            <div class="metric">
+              <span class="metric-label">Field X</span>
+              <span class="metric-value" id="hud-pose-x">2.00 m</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Field Y</span>
+              <span class="metric-value" id="hud-pose-y">4.12 m</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Heading</span>
+              <span class="metric-value" id="hud-pose-heading">0.0°</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Speed</span>
+              <span class="metric-value" id="hud-speed-lin">0.00 m/s</span>
+            </div>
+            <div class="metric">
+              <span class="metric-label">Omega</span>
+              <span class="metric-value" id="hud-speed-omega">0 °/s</span>
+            </div>
+          </div>
+
+          <div class="swerve-block">
+            <svg class="swerve-svg" viewBox="0 0 120 120" aria-label="Swerve Module Compass">
+              <rect x="18" y="18" width="84" height="84" rx="10" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
+              <polygon points="60,6 54,15 66,15" fill="#22c55e" />
+              <circle cx="30" cy="30" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+              <circle cx="90" cy="30" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+              <circle cx="30" cy="90" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+              <circle cx="90" cy="90" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+              <line id="swerve-vec-0" x1="30" y1="30" x2="30" y2="18" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+              <line id="swerve-vec-1" x1="90" y1="30" x2="90" y2="18" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+              <line id="swerve-vec-2" x1="30" y1="90" x2="30" y2="78" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+              <line id="swerve-vec-3" x1="90" y1="90" x2="90" y2="78" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+            </svg>
+            <div class="swerve-table">
+              <div class="swerve-row"><strong>FL</strong><span id="swerve-lbl-0">0° · 0.0</span></div>
+              <div class="swerve-row"><strong>FR</strong><span id="swerve-lbl-1">0° · 0.0</span></div>
+              <div class="swerve-row"><strong>BL</strong><span id="swerve-lbl-2">0° · 0.0</span></div>
+              <div class="swerve-row"><strong>BR</strong><span id="swerve-lbl-3">0° · 0.0</span></div>
+            </div>
+          </div>
+        </section>
+
+        <div class="right-stack">
+          <div class="action-strip">
+            <button id="btn-mode-toggle" type="button" class="pill-btn mode-pill mode-visual">
+              VISUAL ONLY (P)
+            </button>
+            <button id="btn-field-rel" type="button" class="pill-btn active-blue">
+              FIELD-REL (F)
+            </button>
+            <button id="btn-alliance" type="button" class="pill-btn alliance-blue">
+              BLUE 9721
+            </button>
+            <button id="btn-reset" type="button" class="pill-btn reset-btn">
+              Reset Field (⌫)
+            </button>
+          </div>
+
+          <section class="glass-card cad-card">
+            <div class="cad-header">
+              <button id="btn-cad-panel-toggle" type="button" class="cad-toggle-btn">
+                CAD Import ▾
+              </button>
+              <button id="btn-cad-reset" type="button" class="small-btn">Default Robot</button>
+            </div>
+            <div class="cad-body" id="cad-panel-body">
+              <div class="cad-status" id="cad-status">Default REV MAXSwerve (9721)</div>
+              <label class="cad-file-label">
+                Load .glb / .gltf (or drop anywhere)
+                <input id="cad-file-input" type="file" accept=".glb,.gltf" />
+              </label>
+              <div class="cad-selects">
+                <label>
+                  Unit Scale
+                  <select id="cad-scale">
+                    <option value="meters" selected>Meters (1.0)</option>
+                    <option value="millimeters">Millimeters (0.001)</option>
+                    <option value="inches">Inches (0.0254)</option>
+                  </select>
+                </label>
+                <label>
+                  Orientation
+                  <select id="cad-rotation">
+                    <option value="y-up" selected>Standard Y-up</option>
+                    <option value="z-up">CAD Z-up → Y-up</option>
+                    <option value="yaw-90">+90° Yaw</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+
+      <!-- Bottom Row: Camera Switcher + Compact Controls Hint -->
+      <div class="hud-bottom">
+        <div class="glass-card cam-bar-wrap">
+          <span class="active-cam-badge" id="hud-active-cam">Overhead Free Orbit</span>
+          <div class="camera-bar" id="camera-bar"></div>
+        </div>
+        <div class="controls-hint">
+          <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive ·
+          <kbd>Q</kbd><kbd>E</kbd> Rotate ·
+          <kbd>Shift</kbd> Slow ·
+          <kbd>1</kbd>–<kbd>6</kbd> Stations ·
+          <kbd>R</kbd> Robot POV ·
+          <kbd>0</kbd> Orbit ·
+          <kbd>P</kbd> Physics ·
+          <kbd>F</kbd> Field-Rel ·
+          <kbd>⌫</kbd> Reset
+        </div>
+      </div>
+    </div>
+
+    <div class="drop-overlay" id="drop-overlay">
+      <div class="drop-overlay-box">
+        <h2>Drop Fusion 360 / Onshape CAD</h2>
+        <p>Release your <code>.glb</code> or <code>.gltf</code> robot mesh to mount on the MAXSwerve chassis</p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

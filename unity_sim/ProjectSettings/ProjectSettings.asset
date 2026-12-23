@@ -1,0 +1,22 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 25
+  productGUID: 4f52433230323753494d554e49545931
+  companyName: FRC-SIM
+  productName: FRC MAXSwerve Simulator
+  defaultScreenWidth: 1280
+  defaultScreenHeight: 720
+  runInBackground: 1
+  activeColorSpace: 1
+  defaultIsNativeResolution: 1
+  macRetinaSupport: 1
+  apiCompatibilityLevelPerPlatform:
+    Standalone: 6
+  scriptingDefineSymbols:
+    Standalone: GLTFAST
+  allowUnsafeCode: 0
+  activeInputHandler: 2
+  bundleVersion: 1.0.0
