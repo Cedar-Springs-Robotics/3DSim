@@ -1,4 +1,6 @@
 import { CAMERA_PRESETS, DRIVE_MODE_LABELS } from '../core/constants';
+import type { ModalOverlayState } from '../core/inputManager';
+import { validateNt4Url } from '../core/nt4Client';
 import type {
   AutonId,
   CadRotationPreset,
@@ -10,8 +12,15 @@ import type {
   SpeedProfile,
 } from '../core/types';
 import type { SimEngine } from '../scene/simEngine';
-import { TRAINING_SCENARIOS, type MedalTier, type ScenarioId } from '../training/scenarios';
+import {
+  TRAINING_SCENARIOS,
+  type DifficultyTier,
+  type MedalTier,
+  type ScenarioId,
+} from '../training/scenarios';
 import type { TrainingStateSnapshot } from '../training/trainingManager';
+
+type TrainingFilter = 'all' | Lowercase<DifficultyTier>;
 
 const CAMERA_ORDER: CameraId[] = [
   'red-left',
@@ -35,8 +44,14 @@ const CAMERA_ORDER: CameraId[] = [
 export class HudController {
   private engine: SimEngine;
   private statusBadgeEl!: HTMLElement;
+  private statusBadgeCompactEl!: HTMLElement;
   private statusMetaEl!: HTMLElement;
   private ntUrlInputEl!: HTMLInputElement;
+  private ntConnectBtnEl!: HTMLButtonElement;
+  private ntErrorEl!: HTMLElement;
+  private telemetryToggleBtnEl!: HTMLButtonElement;
+  private telemetryBodyEl!: HTMLElement;
+  private telemetryChevronEl!: HTMLElement;
   private fpsEl!: HTMLElement;
   private poseXEl!: HTMLElement;
   private poseYEl!: HTMLElement;
@@ -48,6 +63,10 @@ export class HudController {
   private fieldRelBtnEl!: HTMLButtonElement;
   private allianceBtnEl!: HTMLButtonElement;
   private cadStatusEl!: HTMLElement;
+  private cadSpinnerEl!: HTMLElement;
+  private cadFileLabelEl!: HTMLElement;
+  private cadFileInputEl!: HTMLInputElement;
+  private cadResetBtnEl!: HTMLButtonElement;
   private cadScaleSelectEl!: HTMLSelectElement;
   private cadRotSelectEl!: HTMLSelectElement;
   private dropOverlayEl!: HTMLElement;
@@ -58,6 +77,11 @@ export class HudController {
   // Training Drills HUD elements
   private trainingDrawerBackdropEl!: HTMLElement;
   private trainingGridEl!: HTMLElement;
+  private trainingEmptyEl!: HTMLElement;
+  private trainingMedalSummaryEl!: HTMLElement;
+  private clearPbsBtnEl!: HTMLButtonElement;
+  private trainingFilterBtns: HTMLButtonElement[] = [];
+  private trainingFilter: TrainingFilter = 'all';
   private trainingActivePillEl!: HTMLElement;
   private trainingPillDiffEl!: HTMLElement;
   private trainingPillTitleEl!: HTMLElement;
@@ -80,8 +104,24 @@ export class HudController {
   private completePenaltyTimeEl!: HTMLElement;
   private completeNextBtnEl!: HTMLButtonElement;
 
+  // Confirmation dialog elements
+  private confirmBackdropEl!: HTMLElement;
+  private confirmTitleEl!: HTMLElement;
+  private confirmMessageEl!: HTMLElement;
+  private confirmCancelBtnEl!: HTMLButtonElement;
+  private confirmAcceptBtnEl!: HTMLButtonElement;
+  private pendingConfirmAction: (() => void) | null = null;
+  private lastFocusedBeforeModal: HTMLElement | null = null;
+  private restoreFocusOnConfirmClose = false;
+  private lastFocusedBeforeDrawer: HTMLElement | null = null;
+  private restoreFocusOnDrawerClose = false;
+
   private trainingDrawerOpen = false;
   private matchPanelOpen = false;
+  private telemetryCollapsed = false;
+  private listenerAbort = new AbortController();
+  private ntConnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private ntErrorIsConnectionFailure = false;
   private lastDrawerRenderKey = '';
   private lastCompletedKey = '';
   private lastLegendDriveMode: DriveMode | null = null;
@@ -119,8 +159,14 @@ export class HudController {
 
   private bindElements(): void {
     this.statusBadgeEl = document.getElementById('hud-conn-badge')!;
+    this.statusBadgeCompactEl = document.getElementById('hud-conn-badge-compact')!;
     this.statusMetaEl = document.getElementById('hud-conn-meta')!;
     this.ntUrlInputEl = document.getElementById('hud-nt-url') as HTMLInputElement;
+    this.ntConnectBtnEl = document.getElementById('btn-nt-connect') as HTMLButtonElement;
+    this.ntErrorEl = document.getElementById('hud-nt-error')!;
+    this.telemetryToggleBtnEl = document.getElementById('btn-telemetry-toggle') as HTMLButtonElement;
+    this.telemetryBodyEl = document.getElementById('telemetry-body')!;
+    this.telemetryChevronEl = document.getElementById('telemetry-chevron')!;
     this.fpsEl = document.getElementById('hud-fps')!;
     this.poseXEl = document.getElementById('hud-pose-x')!;
     this.poseYEl = document.getElementById('hud-pose-y')!;
@@ -132,6 +178,10 @@ export class HudController {
     this.fieldRelBtnEl = document.getElementById('btn-field-rel') as HTMLButtonElement;
     this.allianceBtnEl = document.getElementById('btn-alliance') as HTMLButtonElement;
     this.cadStatusEl = document.getElementById('cad-status')!;
+    this.cadSpinnerEl = document.getElementById('cad-spinner')!;
+    this.cadFileLabelEl = document.getElementById('cad-file-label')!;
+    this.cadFileInputEl = document.getElementById('cad-file-input') as HTMLInputElement;
+    this.cadResetBtnEl = document.getElementById('btn-cad-reset') as HTMLButtonElement;
     this.cadScaleSelectEl = document.getElementById('cad-scale') as HTMLSelectElement;
     this.cadRotSelectEl = document.getElementById('cad-rotation') as HTMLSelectElement;
     this.dropOverlayEl = document.getElementById('drop-overlay')!;
@@ -149,7 +199,9 @@ export class HudController {
       btn.dataset.camera = id;
       btn.textContent = preset.shortLabel;
       btn.title = `${preset.label} (Key ${preset.hotkey})`;
-      btn.addEventListener('click', () => this.engine.setCamera(id));
+      btn.addEventListener('click', () => this.engine.setCamera(id), {
+        signal: this.listenerAbort.signal,
+      });
       camBar.appendChild(btn);
       this.cameraButtons.set(id, btn);
     }
@@ -165,6 +217,12 @@ export class HudController {
     // Bind Training Drills HUD & Drawer elements
     this.trainingDrawerBackdropEl = document.getElementById('training-drawer-backdrop')!;
     this.trainingGridEl = document.getElementById('training-scenario-grid')!;
+    this.trainingEmptyEl = document.getElementById('training-empty-state')!;
+    this.trainingMedalSummaryEl = document.getElementById('training-medal-summary')!;
+    this.clearPbsBtnEl = document.getElementById('btn-clear-pbs') as HTMLButtonElement;
+    this.trainingFilterBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('#training-filter-bar [data-filter]'),
+    );
     this.trainingActivePillEl = document.getElementById('training-active-pill')!;
     this.trainingPillDiffEl = document.getElementById('training-pill-diff')!;
     this.trainingPillTitleEl = document.getElementById('training-pill-title')!;
@@ -185,6 +243,13 @@ export class HudController {
     this.completeRawTimeEl = document.getElementById('complete-raw-time')!;
     this.completePenaltyTimeEl = document.getElementById('complete-penalty-time')!;
     this.completeNextBtnEl = document.getElementById('btn-complete-next') as HTMLButtonElement;
+
+    // Bind Confirmation Dialog elements
+    this.confirmBackdropEl = document.getElementById('confirm-dialog-backdrop')!;
+    this.confirmTitleEl = document.getElementById('confirm-dialog-title')!;
+    this.confirmMessageEl = document.getElementById('confirm-dialog-message')!;
+    this.confirmCancelBtnEl = document.getElementById('btn-confirm-cancel') as HTMLButtonElement;
+    this.confirmAcceptBtnEl = document.getElementById('btn-confirm-accept') as HTMLButtonElement;
 
     // Bind Match, Auton & Drive Config HUD elements
     this.matchPanelBtnEl = document.getElementById('btn-match-panel') as HTMLButtonElement;
@@ -215,198 +280,683 @@ export class HudController {
     this.speedProfileSegBtns = Array.from(
       document.querySelectorAll<HTMLButtonElement>('#speed-profile-group [data-speed-profile]'),
     );
+
+    // On mobile viewports (<= 768px), start with telemetry & CAD collapsed so the 3D field stays visible
+    if (this.isCompactViewport()) {
+      this.setTelemetryCollapsed(true);
+      this.setCadCollapsed(true);
+    }
+  }
+
+  public dispose(): void {
+    this.listenerAbort.abort();
+    if (this.ntConnectTimer !== null) {
+      clearTimeout(this.ntConnectTimer);
+      this.ntConnectTimer = null;
+    }
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+  }
+
+  public getModalState(): ModalOverlayState {
+    if (this.pendingConfirmAction !== null) return 'confirm';
+    if (this.trainingDrawerOpen) return 'training';
+    return 'none';
+  }
+
+  private isCompactViewport(): boolean {
+    return typeof window !== 'undefined' && window.innerWidth <= 768;
+  }
+
+  private isConstrainedDesktop(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      (window.innerWidth <= 1366 || window.innerHeight <= 780)
+    );
+  }
+
+  private isKeyboardFocused(el: HTMLElement | null): boolean {
+    if (!el) return false;
+    try {
+      return el.matches(':focus-visible');
+    } catch {
+      return false;
+    }
+  }
+
+  private trapFocusInContainer(container: HTMLElement, e: KeyboardEvent): void {
+    if (e.key !== 'Tab') return;
+    const focusables = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((el) => el.offsetParent !== null && !el.classList.contains('hidden'));
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || !container.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !container.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  private setCadCollapsed(collapsed: boolean): void {
+    this.cadBodyEl.classList.toggle('collapsed', collapsed);
+    this.cadToggleBtnEl.textContent = collapsed ? 'CAD Import ▸' : 'CAD Import ▾';
+  }
+
+  private setTelemetryCollapsed(collapsed: boolean): void {
+    this.telemetryCollapsed = collapsed;
+    this.telemetryBodyEl.classList.toggle('collapsed', collapsed);
+    this.telemetryToggleBtnEl.setAttribute('aria-expanded', String(!collapsed));
+    this.telemetryChevronEl.textContent = collapsed ? '▸' : '▾';
+    if (!collapsed && this.isCompactViewport()) {
+      if (this.matchPanelOpen) this.setMatchPanelOpen(false);
+      this.setCadCollapsed(true);
+    }
+  }
+
+  private setNtError(message: string | null, isConnectionFailure = false): void {
+    this.ntErrorIsConnectionFailure = Boolean(message) && isConnectionFailure;
+    if (message) {
+      this.ntErrorEl.textContent = message;
+      this.ntErrorEl.classList.remove('hidden');
+      this.ntUrlInputEl.setAttribute('aria-invalid', 'true');
+    } else {
+      this.ntErrorEl.textContent = '';
+      this.ntErrorEl.classList.add('hidden');
+      this.ntUrlInputEl.removeAttribute('aria-invalid');
+    }
+  }
+
+  private openConfirmDialog(
+    title: string,
+    message: string,
+    confirmLabel: string,
+    onConfirm: () => void,
+  ): void {
+    const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    this.lastFocusedBeforeModal = activeEl;
+    this.restoreFocusOnConfirmClose = this.isKeyboardFocused(activeEl);
+    this.engine.input.clearPressedKeys();
+    this.confirmTitleEl.textContent = title;
+    this.confirmMessageEl.textContent = message;
+    this.confirmAcceptBtnEl.textContent = confirmLabel;
+    this.pendingConfirmAction = onConfirm;
+    this.confirmBackdropEl.classList.remove('hidden');
+    this.confirmAcceptBtnEl.focus();
+  }
+
+  private closeConfirmDialog(): void {
+    this.pendingConfirmAction = null;
+    this.confirmBackdropEl.classList.add('hidden');
+    if (
+      this.restoreFocusOnConfirmClose &&
+      this.lastFocusedBeforeModal &&
+      document.contains(this.lastFocusedBeforeModal)
+    ) {
+      this.lastFocusedBeforeModal.focus();
+    } else if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    this.lastFocusedBeforeModal = null;
+    this.restoreFocusOnConfirmClose = false;
   }
 
   private wireEvents(): void {
-    // NT4 URL connect button + Enter key
-    const connectBtn = document.getElementById('btn-nt-connect')!;
+    const { signal } = this.listenerAbort;
+
+    // Release focus after pointer clicks on non-modal HUD buttons so Space/Enter driving hotkeys
+    // never accidentally re-click the last clicked HUD toggle, while keeping Tab+Enter/Space accessible.
+    const hudLayer = document.querySelector<HTMLElement>('.hud-layer');
+    hudLayer?.addEventListener(
+      'click',
+      (e) => {
+        const btn = e.target instanceof Element ? e.target.closest('button') : null;
+        if (btn instanceof HTMLButtonElement && e instanceof MouseEvent && e.detail > 0) {
+          btn.blur();
+        }
+      },
+      { signal },
+    );
+
+    // Collapsible Telemetry Panel toggle
+    this.telemetryToggleBtnEl.addEventListener(
+      'click',
+      () => {
+        this.setTelemetryCollapsed(!this.telemetryCollapsed);
+      },
+      { signal },
+    );
+
+    // Confirmation Dialog controls & focus trap
+    this.confirmCancelBtnEl.addEventListener('click', () => this.closeConfirmDialog(), { signal });
+    this.confirmAcceptBtnEl.addEventListener(
+      'click',
+      () => {
+        const action = this.pendingConfirmAction;
+        this.closeConfirmDialog();
+        action?.();
+      },
+      { signal },
+    );
+    this.confirmBackdropEl.addEventListener(
+      'click',
+      (e) => {
+        if (e.target === this.confirmBackdropEl) {
+          this.closeConfirmDialog();
+        }
+      },
+      { signal },
+    );
+    this.confirmBackdropEl.addEventListener(
+      'keydown',
+      (e) => {
+        if (this.pendingConfirmAction) {
+          this.trapFocusInContainer(this.confirmBackdropEl, e);
+        }
+      },
+      { signal },
+    );
+
+    // NT4 URL connect button + Enter key with validation & real connection feedback
     const applyNtUrl = () => {
-      const nextUrl = this.ntUrlInputEl.value.trim();
-      if (nextUrl) {
-        this.engine.nt4.setUrl(nextUrl);
+      const validation = validateNt4Url(this.ntUrlInputEl.value);
+      if (!validation.valid || !validation.normalized) {
+        this.setNtError(validation.error ?? 'Invalid WebSocket URL');
+        this.ntUrlInputEl.focus();
+        return;
       }
+      this.setNtError(null);
+      this.ntUrlInputEl.value = validation.normalized;
+      this.ntConnectBtnEl.disabled = true;
+      this.ntConnectBtnEl.textContent = 'Connecting…';
+      if (this.ntConnectTimer !== null) {
+        clearTimeout(this.ntConnectTimer);
+      }
+      if (validation.normalized === this.engine.nt4.getUrl()) {
+        this.engine.nt4.reconnectNow();
+      } else {
+        this.engine.nt4.setUrl(validation.normalized);
+      }
+
+      const deadlineMs = performance.now() + 1800;
+      const pollConnect = () => {
+        if (this.engine.nt4.isConnected()) {
+          this.ntConnectBtnEl.disabled = false;
+          this.ntConnectBtnEl.textContent = 'Connect';
+          this.ntConnectTimer = null;
+          this.setNtError(null);
+          this.showScoreToast('CONNECTED TO NT4');
+          return;
+        }
+        if (performance.now() >= deadlineMs) {
+          this.ntConnectBtnEl.disabled = false;
+          this.ntConnectBtnEl.textContent = 'Connect';
+          this.ntConnectTimer = null;
+          this.setNtError('Could not reach NT4 server — using Local Sim fallback', true);
+          return;
+        }
+        this.ntConnectTimer = setTimeout(pollConnect, 150);
+      };
+      this.ntConnectTimer = setTimeout(pollConnect, 250);
     };
-    connectBtn.addEventListener('click', applyNtUrl);
-    this.ntUrlInputEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        applyNtUrl();
-        this.ntUrlInputEl.blur();
-      }
-    });
+    this.ntConnectBtnEl.addEventListener('click', applyNtUrl, { signal });
+    this.ntUrlInputEl.addEventListener(
+      'input',
+      () => {
+        if (!this.ntErrorEl.classList.contains('hidden')) {
+          this.setNtError(null);
+        }
+      },
+      { signal },
+    );
+    this.ntUrlInputEl.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyNtUrl();
+          if (this.ntErrorEl.classList.contains('hidden')) {
+            this.ntUrlInputEl.blur();
+          }
+        }
+      },
+      { signal },
+    );
 
     // Mode toggle (Visual vs Physics)
-    this.modeBtnEl.addEventListener('click', () => this.engine.toggleMode());
+    this.modeBtnEl.addEventListener('click', () => this.engine.toggleMode(), { signal });
 
     // Field-Relative toggle
-    this.fieldRelBtnEl.addEventListener('click', () => {
-      this.engine.setFieldRelative(!this.engine.input.isFieldRelative());
-    });
+    this.fieldRelBtnEl.addEventListener(
+      'click',
+      () => {
+        this.engine.setFieldRelative(!this.engine.input.isFieldRelative());
+      },
+      { signal },
+    );
 
     // Alliance bumper color toggle
-    this.allianceBtnEl.addEventListener('click', () => this.engine.toggleAlliance());
+    this.allianceBtnEl.addEventListener('click', () => this.engine.toggleAlliance(), { signal });
 
-    // Reset robot & field game pieces
-    document.getElementById('btn-reset')!.addEventListener('click', () => {
-      if (this.engine.training.getActiveId() !== 'free') {
-        this.engine.restartScenario();
-      } else {
-        this.engine.resetAll();
-      }
-    });
+    // Reset robot & field game pieces (confirm if active match/score would be affected)
+    document.getElementById('btn-reset')!.addEventListener(
+      'click',
+      () => {
+        if (this.engine.training.getActiveId() !== 'free') {
+          this.engine.restartScenario();
+          return;
+        }
+        const match = this.engine.getMatchState();
+        if (match.phase !== 'STANDBY' || match.totalScore > 0) {
+          this.openConfirmDialog(
+            'Reset Field & Robot?',
+            'This repositions the robot and resets all field game pieces during your active match session.',
+            'Reset Field',
+            () => {
+              this.engine.resetAll();
+              this.showScoreToast('FIELD RESET');
+            },
+          );
+        } else {
+          this.engine.resetAll();
+          this.showScoreToast('FIELD RESET');
+        }
+      },
+      { signal },
+    );
 
-    // Training Drills Drawer & Pill controls
-    document.getElementById('btn-training-drawer')!.addEventListener('click', () => {
-      this.toggleTrainingDrawer();
-    });
-    document.getElementById('btn-training-drawer-close')!.addEventListener('click', () => {
-      this.setTrainingDrawerOpen(false);
-    });
-    this.trainingDrawerBackdropEl.addEventListener('click', (e) => {
-      if (e.target === this.trainingDrawerBackdropEl) {
+    // Training Drills Drawer, Filter Bar & Pill controls
+    document.getElementById('btn-training-drawer')!.addEventListener(
+      'click',
+      () => {
+        this.toggleTrainingDrawer();
+      },
+      { signal },
+    );
+    document.getElementById('btn-training-drawer-close')!.addEventListener(
+      'click',
+      () => {
         this.setTrainingDrawerOpen(false);
-      }
-    });
-    document.getElementById('btn-select-free')!.addEventListener('click', () => {
-      this.engine.stopScenario();
-      this.setTrainingDrawerOpen(false);
-    });
-    document.getElementById('btn-training-restart')!.addEventListener('click', () => {
-      this.engine.restartScenario();
-    });
-    document.getElementById('btn-training-exit')!.addEventListener('click', () => {
-      this.engine.stopScenario();
-    });
+      },
+      { signal },
+    );
+    this.trainingDrawerBackdropEl.addEventListener(
+      'click',
+      (e) => {
+        if (e.target === this.trainingDrawerBackdropEl) {
+          this.setTrainingDrawerOpen(false);
+        }
+      },
+      { signal },
+    );
+    this.trainingDrawerBackdropEl.addEventListener(
+      'keydown',
+      (e) => {
+        if (this.trainingDrawerOpen && !this.pendingConfirmAction) {
+          this.trapFocusInContainer(this.trainingDrawerBackdropEl, e);
+        }
+      },
+      { signal },
+    );
+    document.getElementById('btn-select-free')!.addEventListener(
+      'click',
+      () => {
+        this.engine.stopScenario();
+        this.setTrainingDrawerOpen(false);
+      },
+      { signal },
+    );
+    for (const btn of this.trainingFilterBtns) {
+      btn.addEventListener(
+        'click',
+        () => {
+          const next = (btn.dataset.filter as TrainingFilter | undefined) ?? 'all';
+          this.trainingFilter = next;
+          for (const b of this.trainingFilterBtns) {
+            b.classList.toggle('active', b === btn);
+          }
+          this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+        },
+        { signal },
+      );
+    }
+    document.getElementById('btn-reset-training-filter')!.addEventListener(
+      'click',
+      () => {
+        this.trainingFilter = 'all';
+        for (const b of this.trainingFilterBtns) {
+          b.classList.toggle('active', b.dataset.filter === 'all');
+        }
+        this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+      },
+      { signal },
+    );
+    this.clearPbsBtnEl.addEventListener(
+      'click',
+      () => {
+        this.openConfirmDialog(
+          'Clear Personal Bests?',
+          'This permanently deletes all saved training drill personal best times and medals from this browser.',
+          'Clear All PBs',
+          () => {
+            this.engine.training.clearPersonalBests();
+            this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+            this.showScoreToast('PERSONAL BESTS CLEARED');
+          },
+        );
+      },
+      { signal },
+    );
+    document.getElementById('btn-training-restart')!.addEventListener(
+      'click',
+      () => {
+        this.engine.restartScenario();
+      },
+      { signal },
+    );
+    document.getElementById('btn-training-exit')!.addEventListener(
+      'click',
+      () => {
+        this.engine.stopScenario();
+      },
+      { signal },
+    );
 
     // Completion Card buttons
-    document.getElementById('btn-complete-retry')!.addEventListener('click', () => {
-      this.engine.restartScenario();
-    });
-    this.completeNextBtnEl.addEventListener('click', () => {
-      const nextId = this.engine.getScenarioState().nextScenarioId;
-      if (nextId) {
-        this.engine.startScenario(nextId);
-      }
-    });
-    document.getElementById('btn-complete-free')!.addEventListener('click', () => {
-      this.engine.stopScenario();
-    });
+    document.getElementById('btn-complete-retry')!.addEventListener(
+      'click',
+      () => {
+        this.engine.restartScenario();
+      },
+      { signal },
+    );
+    this.completeNextBtnEl.addEventListener(
+      'click',
+      () => {
+        const nextId = this.engine.getScenarioState().nextScenarioId;
+        if (nextId) {
+          this.engine.startScenario(nextId);
+        }
+      },
+      { signal },
+    );
+    document.getElementById('btn-complete-free')!.addEventListener(
+      'click',
+      () => {
+        this.engine.stopScenario();
+      },
+      { signal },
+    );
 
     // Collapsible CAD panel
-    this.cadToggleBtnEl.addEventListener('click', () => {
-      const collapsed = this.cadBodyEl.classList.toggle('collapsed');
-      this.cadToggleBtnEl.textContent = collapsed ? 'CAD Import ▸' : 'CAD Import ▾';
-    });
+    this.cadToggleBtnEl.addEventListener(
+      'click',
+      () => {
+        const nextCollapsed = !this.cadBodyEl.classList.contains('collapsed');
+        this.setCadCollapsed(nextCollapsed);
+        if (!nextCollapsed) {
+          if (this.matchPanelOpen && (this.isCompactViewport() || this.isConstrainedDesktop())) {
+            this.setMatchPanelOpen(false);
+          }
+          if (this.isCompactViewport() && !this.telemetryCollapsed) {
+            this.setTelemetryCollapsed(true);
+          }
+        }
+      },
+      { signal },
+    );
 
     // Match, Auton & Drive Config controls
-    this.matchPanelBtnEl.addEventListener('click', () => this.toggleMatchPanel());
-    document.getElementById('btn-match-panel-close')!.addEventListener('click', () => {
-      this.setMatchPanelOpen(false);
-    });
-    this.driveModeBtnEl.addEventListener('click', () => this.engine.cycleDriveMode());
+    this.matchPanelBtnEl.addEventListener('click', () => this.toggleMatchPanel(), { signal });
+    document.getElementById('btn-match-panel-close')!.addEventListener(
+      'click',
+      () => {
+        this.setMatchPanelOpen(false);
+      },
+      { signal },
+    );
+    this.driveModeBtnEl.addEventListener('click', () => this.engine.cycleDriveMode(), { signal });
 
     for (const btn of this.driveModeSegBtns) {
-      btn.addEventListener('click', () => {
-        const mode = btn.dataset.driveMode as DriveMode | undefined;
-        if (mode) this.engine.setDriveMode(mode);
-      });
+      btn.addEventListener(
+        'click',
+        () => {
+          const mode = btn.dataset.driveMode as DriveMode | undefined;
+          if (mode) this.engine.setDriveMode(mode);
+        },
+        { signal },
+      );
     }
     for (const btn of this.speedProfileSegBtns) {
-      btn.addEventListener('click', () => {
-        const profile = btn.dataset.speedProfile as SpeedProfile | undefined;
-        if (profile) this.engine.setSpeedProfile(profile);
-      });
+      btn.addEventListener(
+        'click',
+        () => {
+          const profile = btn.dataset.speedProfile as SpeedProfile | undefined;
+          if (profile) this.engine.setSpeedProfile(profile);
+        },
+        { signal },
+      );
     }
 
-    this.matchAutonSelectEl.addEventListener('change', () => {
-      this.engine.selectAuton(this.matchAutonSelectEl.value as AutonId);
-    });
-    document.getElementById('btn-run-auton')!.addEventListener('click', () => {
-      this.engine.runAuton();
-    });
-    document.getElementById('btn-start-match')!.addEventListener('click', () => {
-      this.engine.startMatch();
-    });
-    document.getElementById('btn-start-teleop')!.addEventListener('click', () => {
-      this.engine.startTeleop();
-    });
-    document.getElementById('btn-reset-match')!.addEventListener('click', () => {
-      this.engine.resetMatch();
-    });
-    document.getElementById('btn-action-intake')!.addEventListener('click', () => {
-      this.engine.triggerIntake();
-    });
-    document.getElementById('btn-action-speaker')!.addEventListener('click', () => {
-      this.engine.triggerShootSpeaker();
-    });
-    document.getElementById('btn-action-amp')!.addEventListener('click', () => {
-      this.engine.triggerScoreAmp();
-    });
+    this.matchAutonSelectEl.addEventListener(
+      'change',
+      () => {
+        this.engine.selectAuton(this.matchAutonSelectEl.value as AutonId);
+      },
+      { signal },
+    );
+    document.getElementById('btn-run-auton')!.addEventListener(
+      'click',
+      () => {
+        this.engine.runAuton();
+      },
+      { signal },
+    );
+    document.getElementById('btn-start-match')!.addEventListener(
+      'click',
+      () => {
+        this.engine.startMatch();
+      },
+      { signal },
+    );
+    document.getElementById('btn-start-teleop')!.addEventListener(
+      'click',
+      () => {
+        this.engine.startTeleop();
+      },
+      { signal },
+    );
+    document.getElementById('btn-reset-match')!.addEventListener(
+      'click',
+      () => {
+        const match = this.engine.getMatchState();
+        if (match.phase !== 'STANDBY' || match.totalScore > 0) {
+          this.openConfirmDialog(
+            'Reset Match Score & Clock?',
+            `This will clear the current score (${Math.round(match.totalScore)} pts), stop ${match.phase}, and return the robot to spawn.`,
+            'Reset Match',
+            () => {
+              this.engine.resetMatch();
+              this.showScoreToast('MATCH RESET');
+            },
+          );
+        } else {
+          this.engine.resetMatch();
+          this.showScoreToast('MATCH RESET');
+        }
+      },
+      { signal },
+    );
+    document.getElementById('btn-action-intake')!.addEventListener(
+      'click',
+      () => {
+        this.engine.triggerIntake();
+      },
+      { signal },
+    );
+    document.getElementById('btn-action-speaker')!.addEventListener(
+      'click',
+      () => {
+        this.engine.triggerShootSpeaker();
+      },
+      { signal },
+    );
+    document.getElementById('btn-action-amp')!.addEventListener(
+      'click',
+      () => {
+        this.engine.triggerScoreAmp();
+      },
+      { signal },
+    );
 
     // CAD File input
-    const fileInput = document.getElementById('cad-file-input') as HTMLInputElement;
-    fileInput.addEventListener('change', async () => {
-      const file = fileInput.files?.[0];
-      if (!file) return;
-      await this.handleCadFile(file);
-      fileInput.value = '';
-    });
+    this.cadFileInputEl.addEventListener(
+      'change',
+      async () => {
+        const file = this.cadFileInputEl.files?.[0];
+        if (!file) return;
+        await this.handleCadFile(file);
+        this.cadFileInputEl.value = '';
+      },
+      { signal },
+    );
 
     // CAD Scale & Rotation presets
-    this.cadScaleSelectEl.addEventListener('change', () => {
-      this.engine.cadLoader.setScalePreset(this.cadScaleSelectEl.value as CadScalePreset);
-    });
-    this.cadRotSelectEl.addEventListener('change', () => {
-      this.engine.cadLoader.setRotationPreset(this.cadRotSelectEl.value as CadRotationPreset);
-    });
+    this.cadScaleSelectEl.addEventListener(
+      'change',
+      () => {
+        this.engine.cadLoader.setScalePreset(this.cadScaleSelectEl.value as CadScalePreset);
+      },
+      { signal },
+    );
+    this.cadRotSelectEl.addEventListener(
+      'change',
+      () => {
+        this.engine.cadLoader.setRotationPreset(this.cadRotSelectEl.value as CadRotationPreset);
+      },
+      { signal },
+    );
 
     // Reset CAD back to default MAXSwerve robot
-    document.getElementById('btn-cad-reset')!.addEventListener('click', () => {
-      this.engine.cadLoader.resetToDefault();
-      this.cadStatusEl.textContent = 'Default REV MAXSwerve (9721)';
-    });
+    this.cadResetBtnEl.addEventListener(
+      'click',
+      () => {
+        this.engine.cadLoader.resetToDefault();
+        this.cadStatusEl.classList.remove('error');
+        this.cadStatusEl.textContent = 'Default REV MAXSwerve (9721)';
+      },
+      { signal },
+    );
 
     // Drag-and-drop .glb / .gltf anywhere onto viewport
     let dragDepth = 0;
-    window.addEventListener('dragenter', (e) => {
-      e.preventDefault();
-      dragDepth += 1;
-      this.dropOverlayEl.classList.add('visible');
-    });
-    window.addEventListener('dragover', (e) => {
-      e.preventDefault();
-    });
-    window.addEventListener('dragleave', () => {
-      dragDepth = Math.max(0, dragDepth - 1);
-      if (dragDepth === 0) {
+    window.addEventListener(
+      'dragenter',
+      (e) => {
+        e.preventDefault();
+        dragDepth += 1;
+        this.dropOverlayEl.classList.add('visible');
+      },
+      { signal },
+    );
+    window.addEventListener(
+      'dragover',
+      (e) => {
+        e.preventDefault();
+      },
+      { signal },
+    );
+    window.addEventListener(
+      'dragleave',
+      () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) {
+          this.dropOverlayEl.classList.remove('visible');
+        }
+      },
+      { signal },
+    );
+    window.addEventListener(
+      'drop',
+      async (e) => {
+        e.preventDefault();
+        dragDepth = 0;
         this.dropOverlayEl.classList.remove('visible');
-      }
-    });
-    window.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      dragDepth = 0;
-      this.dropOverlayEl.classList.remove('visible');
-      const file = e.dataTransfer?.files?.[0];
-      if (file && /\.(glb|gltf)$/i.test(file.name)) {
-        await this.handleCadFile(file);
-      }
-    });
+        const file = e.dataTransfer?.files?.[0];
+        if (!file) return;
+        if (/\.(glb|gltf)$/i.test(file.name)) {
+          await this.handleCadFile(file);
+        } else {
+          if (this.matchPanelOpen && (this.isCompactViewport() || this.isConstrainedDesktop())) {
+            this.setMatchPanelOpen(false);
+          }
+          this.setCadCollapsed(false);
+          this.cadStatusEl.classList.add('error');
+          this.cadStatusEl.textContent = `Unsupported file "${file.name}" — drop a .glb or .gltf file`;
+          this.showScoreToast('UNSUPPORTED CAD FORMAT (.GLB/.GLTF ONLY)');
+        }
+      },
+      { signal },
+    );
   }
 
   private async handleCadFile(file: File): Promise<void> {
-    this.cadStatusEl.textContent = `Loading ${file.name}...`;
+    this.cadStatusEl.classList.remove('error');
+    this.cadSpinnerEl.classList.remove('hidden');
+    this.cadFileInputEl.disabled = true;
+    this.cadResetBtnEl.disabled = true;
+    this.cadFileLabelEl.classList.add('is-loading');
+    this.cadStatusEl.textContent = `Loading ${file.name}…`;
     try {
       const res = await this.engine.cadLoader.loadFromFile(file);
       this.cadStatusEl.textContent = `${res.fileName} (${res.meshCount} meshes, ${res.sizeMeters.x.toFixed(2)}×${res.sizeMeters.z.toFixed(2)}m)`;
+      this.showScoreToast(`LOADED ${res.fileName}`);
     } catch (err) {
+      this.cadStatusEl.classList.add('error');
       this.cadStatusEl.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+      this.showScoreToast('CAD LOAD FAILED');
+    } finally {
+      this.cadSpinnerEl.classList.add('hidden');
+      this.cadFileInputEl.disabled = false;
+      this.cadResetBtnEl.disabled = false;
+      this.cadFileLabelEl.classList.remove('is-loading');
     }
   }
 
   public setTrainingDrawerOpen(open: boolean): void {
+    const wasOpen = this.trainingDrawerOpen;
     this.trainingDrawerOpen = open;
     this.trainingDrawerBackdropEl.classList.toggle('hidden', !open);
-    if (open) {
+    if (open && !wasOpen) {
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      this.lastFocusedBeforeDrawer = activeEl;
+      this.restoreFocusOnDrawerClose = this.isKeyboardFocused(activeEl);
+      this.engine.input.clearPressedKeys();
       this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+      const closeBtn = document.getElementById('btn-training-drawer-close') as HTMLButtonElement | null;
+      closeBtn?.focus();
+    } else if (!open && wasOpen) {
+      if (
+        this.restoreFocusOnDrawerClose &&
+        this.lastFocusedBeforeDrawer &&
+        document.contains(this.lastFocusedBeforeDrawer)
+      ) {
+        this.lastFocusedBeforeDrawer.focus();
+      } else if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      this.lastFocusedBeforeDrawer = null;
+      this.restoreFocusOnDrawerClose = false;
     }
   }
 
@@ -418,10 +968,12 @@ export class HudController {
     this.matchPanelOpen = open;
     this.matchPanelEl.classList.toggle('hidden', !open);
     this.matchPanelBtnEl.classList.toggle('active', open);
-    // Keep right column sleek and never overlapping bottom bar on 1280x720
-    if (open && !this.cadBodyEl.classList.contains('collapsed')) {
-      this.cadBodyEl.classList.add('collapsed');
-      this.cadToggleBtnEl.textContent = 'CAD Import ▸';
+    // Keep right column sleek and never overlapping bottom bar on 1280x720 or mobile
+    if (open) {
+      this.setCadCollapsed(true);
+      if (this.isCompactViewport() && !this.telemetryCollapsed) {
+        this.setTelemetryCollapsed(true);
+      }
     }
     this.renderMatchHud(this.engine.getMatchState(), this.engine.training.getActiveId() !== 'free');
   }
@@ -445,6 +997,10 @@ export class HudController {
   }
 
   public handleEscape(): void {
+    if (this.pendingConfirmAction) {
+      this.closeConfirmDialog();
+      return;
+    }
     if (this.trainingDrawerOpen) {
       this.setTrainingDrawerOpen(false);
       return;
@@ -539,12 +1095,23 @@ export class HudController {
   }
 
   private renderTrainingDrawer(training: TrainingStateSnapshot, force = false): void {
-    const key = `${training.id}|${JSON.stringify(training.personalBests)}`;
+    const key = `${training.id}|${this.trainingFilter}|${JSON.stringify(training.personalBests)}`;
     if (!force && key === this.lastDrawerRenderKey) return;
     this.lastDrawerRenderKey = key;
 
+    // Update medal summary and Clear PBs button visibility
+    const pbRecords = Object.values(training.personalBests).filter(Boolean);
+    const earnedMedals = pbRecords.filter((r) => r && r.medal !== 'none').length;
+    this.trainingMedalSummaryEl.textContent = `${earnedMedals}/${TRAINING_SCENARIOS.length} Medals`;
+    this.clearPbsBtnEl.classList.toggle('hidden', pbRecords.length === 0);
+
+    const filtered = TRAINING_SCENARIOS.filter(
+      (def) => this.trainingFilter === 'all' || def.difficulty.toLowerCase() === this.trainingFilter,
+    );
+
     this.trainingGridEl.innerHTML = '';
-    for (const def of TRAINING_SCENARIOS) {
+    this.trainingEmptyEl.classList.toggle('hidden', filtered.length > 0);
+    for (const def of filtered) {
       const pb = training.personalBests[def.id];
       const isActive = training.id === def.id;
       const card = document.createElement('article');
@@ -651,15 +1218,20 @@ export class HudController {
   }
 
   public render(snap: SimStateSnapshot): void {
-    // 1. Connection badge
+    // 1. Connection badge (full + compact mobile header pill)
     const isLive = snap.connection.source === 'NT4 LIVE';
     this.statusBadgeEl.textContent = isLive
       ? `NT4 LIVE · ${snap.connection.telemetryHz} Hz`
       : 'LOCAL SIM';
     this.statusBadgeEl.className = `conn-badge ${isLive ? 'live' : 'local'}`;
+    this.statusBadgeCompactEl.textContent = isLive ? 'NT4' : 'LOCAL';
+    this.statusBadgeCompactEl.className = `conn-badge compact-only ${isLive ? 'live' : 'local'}`;
     this.statusMetaEl.textContent = isLive
       ? `Heartbeat ${snap.connection.heartbeat.toFixed(1)}s`
       : 'Fallback kinematics (waiting for NT4)';
+    if (isLive && this.ntErrorIsConnectionFailure) {
+      this.setNtError(null);
+    }
 
     // 2. FPS
     this.fpsEl.textContent = `${snap.fps} FPS`;

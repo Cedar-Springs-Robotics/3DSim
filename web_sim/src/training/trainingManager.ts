@@ -251,6 +251,12 @@ export class TrainingManager {
     return this.startScenario(this.activeScenario.id);
   }
 
+  public clearPersonalBests(): void {
+    this.personalBests = {};
+    this.isNewPersonalBest = false;
+    this.savePersonalBests();
+  }
+
   private computeDefenderStates(def: ScenarioDefinition, tSec: number): DefenderLiveState[] {
     return def.defenders.map((d) => {
       const midY = (d.yMin + d.yMax) / 2;

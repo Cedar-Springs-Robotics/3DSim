@@ -216,6 +216,35 @@ export function buildPublishMessage(
   ]);
 }
 
+export interface Nt4UrlValidationResult {
+  valid: boolean;
+  normalized?: string;
+  error?: string;
+}
+
+/**
+ * Validates a user-entered NT4 WebSocket URL before attempting a connection.
+ */
+export function validateNt4Url(raw: string): Nt4UrlValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: false, error: 'Enter a WebSocket URL (e.g. ws://127.0.0.1:5810/nt/frc-web-sim)' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: 'Invalid URL format — use ws:// or wss://' };
+  }
+  if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+    return { valid: false, error: 'Protocol must be ws:// or wss://' };
+  }
+  if (!parsed.hostname) {
+    return { valid: false, error: 'Missing WebSocket hostname' };
+  }
+  return { valid: true, normalized: trimmed };
+}
+
 export function resolveInitialNt4Url(): string {
   if (typeof window !== 'undefined') {
     const params = new URLSearchParams(window.location.search);

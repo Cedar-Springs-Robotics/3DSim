@@ -13,72 +13,99 @@
   <body>
     <div id="viewport"></div>
 
+    <!-- Initial Boot Loading / Error Overlay -->
+    <div class="boot-overlay" id="sim-boot-overlay" role="status" aria-live="polite">
+      <div class="glass-card boot-card">
+        <div class="boot-spinner" id="boot-spinner" aria-hidden="true"></div>
+        <h2 class="boot-title" id="boot-title">Starting FRC MAXSwerve Simulator</h2>
+        <p class="boot-message" id="boot-message">Initializing 3D arena &amp; Rapier3D physics engine…</p>
+        <button id="btn-boot-retry" type="button" class="pill-btn active-blue hidden">Retry Initialization</button>
+      </div>
+    </div>
+
     <div class="hud-layer">
       <!-- Top Row: Telemetry (Left) + Active Drill Pill (Center) + Mode & CAD Import (Right) -->
       <div class="hud-row">
         <section class="glass-card" id="hud-telemetry">
           <div class="brand-row">
-            <span class="brand-title">FRC MAXSwerve 3D Sim</span>
-            <span class="fps-pill" id="hud-fps">60 FPS</span>
-          </div>
-
-          <div class="conn-row">
-            <span class="conn-badge local" id="hud-conn-badge">LOCAL SIM</span>
-            <span class="conn-meta" id="hud-conn-meta">Connecting NT4...</span>
-          </div>
-
-          <div class="nt-input-row">
-            <input
-              id="hud-nt-url"
-              type="text"
-              spellcheck="false"
-              aria-label="NT4 WebSocket URL"
-              placeholder="ws://127.0.0.1:5810/nt/frc-web-sim"
-            />
-            <button id="btn-nt-connect" type="button">Connect</button>
-          </div>
-
-          <div class="telemetry-grid">
-            <div class="metric">
-              <span class="metric-label">Field X</span>
-              <span class="metric-value" id="hud-pose-x">2.00 m</span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">Field Y</span>
-              <span class="metric-value" id="hud-pose-y">4.12 m</span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">Heading</span>
-              <span class="metric-value" id="hud-pose-heading">0.0°</span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">Speed</span>
-              <span class="metric-value" id="hud-speed-lin">0.00 m/s</span>
-            </div>
-            <div class="metric">
-              <span class="metric-label">Omega</span>
-              <span class="metric-value" id="hud-speed-omega">0 °/s</span>
+            <button
+              id="btn-telemetry-toggle"
+              type="button"
+              class="telemetry-toggle-btn"
+              aria-expanded="true"
+              aria-controls="telemetry-body"
+              title="Toggle Telemetry Panel"
+            >
+              <span class="brand-title">FRC MAXSwerve 3D Sim</span>
+              <span class="toggle-chevron" id="telemetry-chevron" aria-hidden="true">▾</span>
+            </button>
+            <div class="brand-pills">
+              <span class="conn-badge local compact-only" id="hud-conn-badge-compact">LOCAL</span>
+              <span class="fps-pill" id="hud-fps">60 FPS</span>
             </div>
           </div>
 
-          <div class="swerve-block">
-            <svg class="swerve-svg" viewBox="0 0 120 120" aria-label="Swerve Module Compass">
-              <rect x="18" y="18" width="84" height="84" rx="10" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
-              <polygon points="60,6 54,15 66,15" fill="#22c55e" />
-              <circle cx="30" cy="30" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
-              <circle cx="90" cy="30" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
-              <circle cx="30" cy="90" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
-              <circle cx="90" cy="90" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
-              <line id="swerve-vec-0" x1="30" y1="30" x2="30" y2="18" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
-              <line id="swerve-vec-1" x1="90" y1="30" x2="90" y2="18" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
-              <line id="swerve-vec-2" x1="30" y1="90" x2="30" y2="78" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
-              <line id="swerve-vec-3" x1="90" y1="90" x2="90" y2="78" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
-            </svg>
-            <div class="swerve-table">
-              <div class="swerve-row"><strong>FL</strong><span id="swerve-lbl-0">0° · 0.0</span></div>
-              <div class="swerve-row"><strong>FR</strong><span id="swerve-lbl-1">0° · 0.0</span></div>
-              <div class="swerve-row"><strong>BL</strong><span id="swerve-lbl-2">0° · 0.0</span></div>
-              <div class="swerve-row"><strong>BR</strong><span id="swerve-lbl-3">0° · 0.0</span></div>
+          <div class="telemetry-body" id="telemetry-body">
+            <div class="conn-row">
+              <span class="conn-badge local" id="hud-conn-badge">LOCAL SIM</span>
+              <span class="conn-meta" id="hud-conn-meta">Connecting NT4…</span>
+            </div>
+
+            <div class="nt-input-row">
+              <input
+                id="hud-nt-url"
+                type="text"
+                spellcheck="false"
+                aria-label="NT4 WebSocket URL"
+                aria-describedby="hud-nt-error"
+                placeholder="ws://127.0.0.1:5810/nt/frc-web-sim"
+              />
+              <button id="btn-nt-connect" type="button">Connect</button>
+            </div>
+            <div class="field-error hidden" id="hud-nt-error" role="alert"></div>
+
+            <div class="telemetry-grid">
+              <div class="metric">
+                <span class="metric-label">Field X</span>
+                <span class="metric-value" id="hud-pose-x">2.00 m</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Field Y</span>
+                <span class="metric-value" id="hud-pose-y">4.12 m</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Heading</span>
+                <span class="metric-value" id="hud-pose-heading">0.0°</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Speed</span>
+                <span class="metric-value" id="hud-speed-lin">0.00 m/s</span>
+              </div>
+              <div class="metric">
+                <span class="metric-label">Omega</span>
+                <span class="metric-value" id="hud-speed-omega">0 °/s</span>
+              </div>
+            </div>
+
+            <div class="swerve-block">
+              <svg class="swerve-svg" viewBox="0 0 120 120" aria-label="Swerve Module Compass">
+                <rect x="18" y="18" width="84" height="84" rx="10" fill="none" stroke="rgba(148,163,184,0.35)" stroke-width="2" />
+                <polygon points="60,6 54,15 66,15" fill="#22c55e" />
+                <circle cx="30" cy="30" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+                <circle cx="90" cy="30" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+                <circle cx="30" cy="90" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+                <circle cx="90" cy="90" r="14" fill="rgba(30,41,59,0.9)" stroke="rgba(148,163,184,0.3)" />
+                <line id="swerve-vec-0" x1="30" y1="30" x2="30" y2="18" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+                <line id="swerve-vec-1" x1="90" y1="30" x2="90" y2="18" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+                <line id="swerve-vec-2" x1="30" y1="90" x2="30" y2="78" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+                <line id="swerve-vec-3" x1="90" y1="90" x2="90" y2="78" stroke="#f97316" stroke-width="3" stroke-linecap="round" />
+              </svg>
+              <div class="swerve-table">
+                <div class="swerve-row"><strong>FL</strong><span id="swerve-lbl-0">0° · 0.0</span></div>
+                <div class="swerve-row"><strong>FR</strong><span id="swerve-lbl-1">0° · 0.0</span></div>
+                <div class="swerve-row"><strong>BL</strong><span id="swerve-lbl-2">0° · 0.0</span></div>
+                <div class="swerve-row"><strong>BR</strong><span id="swerve-lbl-3">0° · 0.0</span></div>
+              </div>
             </div>
           </div>
         </section>
@@ -226,8 +253,11 @@
               <button id="btn-cad-reset" type="button" class="small-btn">Default Robot</button>
             </div>
             <div class="cad-body" id="cad-panel-body">
-              <div class="cad-status" id="cad-status">Default REV MAXSwerve (9721)</div>
-              <label class="cad-file-label">
+              <div class="cad-status-row">
+                <span class="inline-spinner hidden" id="cad-spinner" aria-hidden="true"></span>
+                <div class="cad-status" id="cad-status">Default REV MAXSwerve (9721)</div>
+              </div>
+              <label class="cad-file-label" id="cad-file-label">
                 Load .glb / .gltf (or drop anywhere)
                 <input id="cad-file-input" type="file" accept=".glb,.gltf" />
               </label>
@@ -297,8 +327,43 @@
           <button id="btn-select-free" type="button" class="small-btn">Free Practice</button>
         </div>
 
+        <div class="training-toolbar">
+          <div class="training-filters" id="training-filter-bar" role="group" aria-label="Filter drills by difficulty">
+            <button type="button" class="filter-chip active" data-filter="all">All (6)</button>
+            <button type="button" class="filter-chip" data-filter="beginner">Beginner</button>
+            <button type="button" class="filter-chip" data-filter="intermediate">Intermediate</button>
+            <button type="button" class="filter-chip" data-filter="advanced">Advanced</button>
+          </div>
+          <div class="training-toolbar-meta">
+            <span class="medal-summary" id="training-medal-summary">0/6 Medals</span>
+            <button id="btn-clear-pbs" type="button" class="small-btn danger-subtle hidden">Clear PBs</button>
+          </div>
+        </div>
+
         <div class="training-grid" id="training-scenario-grid"></div>
+        <div class="training-empty-state hidden" id="training-empty-state">
+          <p>No training drills match this filter.</p>
+          <button id="btn-reset-training-filter" type="button" class="small-btn">Show All Drills</button>
+        </div>
       </aside>
+    </div>
+
+    <!-- Reusable Destructive Action Confirmation Dialog -->
+    <div class="confirm-backdrop hidden" id="confirm-dialog-backdrop">
+      <div
+        class="glass-card confirm-dialog"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-dialog-title"
+        aria-describedby="confirm-dialog-message"
+      >
+        <h3 id="confirm-dialog-title">Confirm Action</h3>
+        <p id="confirm-dialog-message">Are you sure you want to continue?</p>
+        <div class="confirm-actions">
+          <button id="btn-confirm-cancel" type="button" class="small-btn">Cancel (Esc)</button>
+          <button id="btn-confirm-accept" type="button" class="match-act-btn danger">Confirm</button>
+        </div>
+      </div>
     </div>
 
     <!-- Drill Completion Overlay -->

@@ -18,7 +18,7 @@ import {
   wpiToThree,
   wrapAngleRad,
 } from '../core/axisConverter';
-import { InputManager } from '../core/inputManager';
+import { InputManager, type ModalOverlayState } from '../core/inputManager';
 import { LocalMatchEngine, type ScoringTargetId } from '../core/localMatchEngine';
 import { LocalSwerveSim } from '../core/localSwerveSim';
 import { Nt4Client } from '../core/nt4Client';
@@ -50,6 +50,7 @@ export interface SimEngineCallbacks {
   onToggleMatchPanel?: () => void;
   onScoreToast?: (message: string) => void;
   onEscape?: () => void;
+  getModalState?: () => ModalOverlayState;
 }
 
 const NOTE_RESPAWN_SEC = 12.0;
@@ -194,6 +195,7 @@ export class SimEngine {
         }
       },
       onEscape: () => this.callbacks.onEscape?.(),
+      getModalState: () => this.callbacks.getModalState?.() ?? 'none',
     });
 
     this.boundResize = this.handleResize.bind(this);
@@ -229,6 +231,7 @@ export class SimEngine {
     this.scoringVisuals.clear();
     this.cameraRig.dispose();
     this.renderer.dispose();
+    this.renderer.domElement.remove();
   }
 
   private handleResize(): void {

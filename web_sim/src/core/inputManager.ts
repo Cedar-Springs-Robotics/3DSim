@@ -5,6 +5,8 @@ import {
 } from './constants';
 import type { CameraId, DriveCommand, DriveMode, SpeedProfile } from './types';
 
+export type ModalOverlayState = 'none' | 'confirm' | 'training';
+
 export interface InputCallbacks {
   onSelectCamera: (camera: CameraId) => void;
   onToggleMode: () => void;
@@ -19,6 +21,7 @@ export interface InputCallbacks {
   onShootSpeaker?: () => void;
   onScoreAmp?: () => void;
   onSmartAction?: () => void;
+  getModalState?: () => ModalOverlayState;
 }
 
 const KEY_TO_CAMERA: Record<string, CameraId> = {
@@ -144,15 +147,56 @@ export class InputManager {
     this.overrideTank = null;
   }
 
+  public clearPressedKeys(): void {
+    this.pressedKeys.clear();
+  }
+
   private isTypingInInput(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false;
+    if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
     const tag = target.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
   }
 
+  private isInteractiveControl(target: EventTarget | null): boolean {
+    if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY') return true;
+    const role = target.getAttribute('role');
+    return role === 'button' || role === 'menuitem' || role === 'tab';
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
-    if (this.isTypingInInput(e.target)) return;
+    if (this.isTypingInInput(e.target)) {
+      if (e.code === 'Escape') {
+        this.callbacks.onEscape?.();
+      }
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    // Suppress simulator driving & hotkeys whenever a modal overlay is open
+    const modalState = this.callbacks.getModalState?.() ?? 'none';
+    if (modalState !== 'none') {
+      this.pressedKeys.clear();
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        this.callbacks.onEscape?.();
+        return;
+      }
+      if (modalState === 'training' && e.code === 'KeyT' && !e.repeat) {
+        e.preventDefault();
+        this.callbacks.onToggleTrainingDrawer?.();
+        return;
+      }
+      return;
+    }
+
+    const onControl = this.isInteractiveControl(e.target);
+
+    // Preserve native keyboard activation (Enter / Space) on focused buttons and controls
+    if (onControl && (e.code === 'Enter' || e.code === 'Space')) {
+      return;
+    }
 
     this.pressedKeys.add(e.code);
 

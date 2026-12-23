@@ -380,6 +380,24 @@ describe('TrainingManager — All 6 Progressive FRC Driver Training Scenarios', 
     expect(st.medal).toBe('gold');
   });
 
+  it('clears saved personal bests in memory and storage cleanly', () => {
+    const storage = createMemoryStorage();
+    const mgr = new TrainingManager(storage);
+    const def = mgr.startScenario('figure8')!;
+    for (const g of def.gates) {
+      mgr.step(0.1, { wpiX: g.wpiX, wpiY: g.wpiY, headingDeg: 0, speedMps: 3.0 });
+    }
+    expect(Object.keys(mgr.getState().personalBests)).toContain('figure8');
+
+    mgr.clearPersonalBests();
+    expect(mgr.getState().personalBests).toEqual({});
+    expect(mgr.getState().isNewPersonalBest).toBe(false);
+
+    // Reloading from storage must remain empty
+    const reloaded = new TrainingManager(storage);
+    expect(reloaded.getState().personalBests).toEqual({});
+  });
+
   it('evaluates medal boundary thresholds accurately', () => {
     const thresholds = { goldSec: 18, silverSec: 26, bronzeSec: 40 };
     expect(evaluateMedal(18.0, thresholds)).toBe('gold');

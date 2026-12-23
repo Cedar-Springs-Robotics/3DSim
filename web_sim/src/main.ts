@@ -75,70 +75,135 @@ const CAMERA_ALIASES: Record<string, CameraId> = {
   '0': 'overhead',
 };
 
-async function bootstrap(): Promise<void> {
-  const viewport = document.getElementById('viewport');
-  if (!viewport) {
-    throw new Error('Missing #viewport element');
+function setBootOverlayState(
+  state: 'loading' | 'ready' | 'error',
+  errorMessage?: string,
+): void {
+  const overlay = document.getElementById('sim-boot-overlay');
+  if (!overlay) return;
+  const spinner = document.getElementById('boot-spinner');
+  const title = document.getElementById('boot-title');
+  const msg = document.getElementById('boot-message');
+  const retryBtn = document.getElementById('btn-boot-retry');
+
+  if (state === 'ready') {
+    overlay.classList.add('hidden');
+    return;
   }
 
-  let hud: HudController | null = null;
-  const engine = new SimEngine(viewport, {
-    onHudUpdate: (snap) => hud?.render(snap),
-    onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
-    onToggleMatchPanel: () => hud?.toggleMatchPanel(),
-    onScoreToast: (msg) => hud?.showScoreToast(msg),
-    onEscape: () => hud?.handleEscape(),
-  });
-  hud = new HudController(engine);
+  overlay.classList.remove('hidden');
+  if (state === 'loading') {
+    spinner?.classList.remove('hidden');
+    retryBtn?.classList.add('hidden');
+    if (title) title.textContent = 'Starting FRC MAXSwerve Simulator';
+    if (msg) msg.textContent = 'Initializing 3D arena & Rapier3D physics engine…';
+  } else {
+    spinner?.classList.add('hidden');
+    retryBtn?.classList.remove('hidden');
+    if (title) title.textContent = 'Simulator Initialization Failed';
+    if (msg) {
+      msg.textContent =
+        errorMessage || 'Could not initialize WebGL or Rapier3D physics. Check browser WebGL support and retry.';
+    }
+  }
+}
 
-  // Expose thin deterministic observer/automation hook alongside normal keyboard & UI controls
-  window.__FRC_SIM__ = {
-    getState: () => engine.getSnapshot(),
-    setDriveInput: (vx, vy = 0, omega = 0) => engine.input.setProgrammaticDrive(vx, vy, omega),
-    clearDriveInput: () => engine.input.clearAllOverrides(),
-    setCamera: (cam) => {
-      const resolved = CAMERA_ALIASES[cam] ?? (cam as CameraId);
-      engine.setCamera(resolved);
-    },
-    focusRobot: (ox, oy, oz) => engine.focusRobot(ox, oy, oz),
-    setMode: (mode) => engine.setMode(mode),
-    setFieldRelative: (enabled) => engine.setFieldRelative(enabled),
-    setAlliance: (alliance) => engine.setAlliance(alliance),
-    reset: (x, y, headingDeg) => engine.resetAll(x, y, headingDeg),
-    loadGlbUrl: (url) => engine.cadLoader.loadFromUrl(url),
-    setCadTransform: (scalePreset, rotationPreset) => {
-      engine.cadLoader.setScalePreset(scalePreset);
-      engine.cadLoader.setRotationPreset(rotationPreset);
-    },
-    resetCad: () => engine.cadLoader.resetToDefault(),
-    setNt4Url: (url) => engine.nt4.setUrl(url),
-    listScenarios: () => engine.listScenarios(),
-    startScenario: (id) => {
-      hud?.setTrainingDrawerOpen(false);
-      return engine.startScenario(id);
-    },
-    stopScenario: () => engine.stopScenario(),
-    getScenarioState: () => engine.getScenarioState(),
-    setTrainingDrawerOpen: (open) => hud?.setTrainingDrawerOpen(open),
-    // Multi-Drive, Autonomous & Match Scoring
-    setDriveMode: (mode) => engine.setDriveMode(mode),
-    setSpeedProfile: (profile) => engine.setSpeedProfile(profile),
-    setTankInput: (left, right = 0) => engine.input.setProgrammaticTank(left, right),
-    setArcadeInput: (throttle, turn = 0) => engine.input.setProgrammaticArcade(throttle, turn),
-    selectAuton: (id) => engine.selectAuton(id),
-    runAuton: () => engine.runAuton(),
-    startMatch: () => engine.startMatch(),
-    startTeleop: () => engine.startTeleop(),
-    resetMatch: () => engine.resetMatch(),
-    triggerIntake: () => engine.triggerIntake(),
-    triggerShootSpeaker: () => engine.triggerShootSpeaker(),
-    triggerScoreAmp: () => engine.triggerScoreAmp(),
-    preloadNote: () => engine.preloadNote(),
-    getMatchState: () => engine.getMatchState(),
-    setMatchPanelOpen: (open) => hud?.setMatchPanelOpen(open),
-  };
+let activeEngine: SimEngine | null = null;
+let activeHud: HudController | null = null;
+let retryListenerBound = false;
 
-  await engine.start();
+function disposeActiveInstances(): void {
+  activeHud?.dispose();
+  activeHud = null;
+  activeEngine?.dispose();
+  activeEngine = null;
+}
+
+async function bootstrap(): Promise<void> {
+  setBootOverlayState('loading');
+  if (!retryListenerBound) {
+    const retryBtn = document.getElementById('btn-boot-retry');
+    retryBtn?.addEventListener('click', () => {
+      void bootstrap();
+    });
+    retryListenerBound = true;
+  }
+
+  disposeActiveInstances();
+
+  try {
+    const viewport = document.getElementById('viewport');
+    if (!viewport) {
+      throw new Error('Missing #viewport element');
+    }
+
+    let hud: HudController | null = null;
+    const engine = new SimEngine(viewport, {
+      onHudUpdate: (snap) => hud?.render(snap),
+      onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
+      onToggleMatchPanel: () => hud?.toggleMatchPanel(),
+      onScoreToast: (msg) => hud?.showScoreToast(msg),
+      onEscape: () => hud?.handleEscape(),
+      getModalState: () => hud?.getModalState() ?? 'none',
+    });
+    activeEngine = engine;
+    hud = new HudController(engine);
+    activeHud = hud;
+
+    // Expose thin deterministic observer/automation hook alongside normal keyboard & UI controls
+    window.__FRC_SIM__ = {
+      getState: () => engine.getSnapshot(),
+      setDriveInput: (vx, vy = 0, omega = 0) => engine.input.setProgrammaticDrive(vx, vy, omega),
+      clearDriveInput: () => engine.input.clearAllOverrides(),
+      setCamera: (cam) => {
+        const resolved = CAMERA_ALIASES[cam] ?? (cam as CameraId);
+        engine.setCamera(resolved);
+      },
+      focusRobot: (ox, oy, oz) => engine.focusRobot(ox, oy, oz),
+      setMode: (mode) => engine.setMode(mode),
+      setFieldRelative: (enabled) => engine.setFieldRelative(enabled),
+      setAlliance: (alliance) => engine.setAlliance(alliance),
+      reset: (x, y, headingDeg) => engine.resetAll(x, y, headingDeg),
+      loadGlbUrl: (url) => engine.cadLoader.loadFromUrl(url),
+      setCadTransform: (scalePreset, rotationPreset) => {
+        engine.cadLoader.setScalePreset(scalePreset);
+        engine.cadLoader.setRotationPreset(rotationPreset);
+      },
+      resetCad: () => engine.cadLoader.resetToDefault(),
+      setNt4Url: (url) => engine.nt4.setUrl(url),
+      listScenarios: () => engine.listScenarios(),
+      startScenario: (id) => {
+        hud?.setTrainingDrawerOpen(false);
+        return engine.startScenario(id);
+      },
+      stopScenario: () => engine.stopScenario(),
+      getScenarioState: () => engine.getScenarioState(),
+      setTrainingDrawerOpen: (open) => hud?.setTrainingDrawerOpen(open),
+      // Multi-Drive, Autonomous & Match Scoring
+      setDriveMode: (mode) => engine.setDriveMode(mode),
+      setSpeedProfile: (profile) => engine.setSpeedProfile(profile),
+      setTankInput: (left, right = 0) => engine.input.setProgrammaticTank(left, right),
+      setArcadeInput: (throttle, turn = 0) => engine.input.setProgrammaticArcade(throttle, turn),
+      selectAuton: (id) => engine.selectAuton(id),
+      runAuton: () => engine.runAuton(),
+      startMatch: () => engine.startMatch(),
+      startTeleop: () => engine.startTeleop(),
+      resetMatch: () => engine.resetMatch(),
+      triggerIntake: () => engine.triggerIntake(),
+      triggerShootSpeaker: () => engine.triggerShootSpeaker(),
+      triggerScoreAmp: () => engine.triggerScoreAmp(),
+      preloadNote: () => engine.preloadNote(),
+      getMatchState: () => engine.getMatchState(),
+      setMatchPanelOpen: (open) => hud?.setMatchPanelOpen(open),
+    };
+
+    await engine.start();
+    setBootOverlayState('ready');
+  } catch (err) {
+    disposeActiveInstances();
+    const message = err instanceof Error ? err.message : String(err);
+    setBootOverlayState('error', message);
+  }
 }
 
 void bootstrap();

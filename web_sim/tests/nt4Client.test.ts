@@ -6,6 +6,7 @@ import {
   encodeNt4BinaryFrame,
   NT4_TYPE_CODE,
   Nt4Client,
+  validateNt4Url,
 } from '../src/core/nt4Client';
 import { LocalSwerveSim } from '../src/core/localSwerveSim';
 
@@ -159,5 +160,21 @@ describe('NT4 v4.1 protocol codec & client', () => {
     const second = client.nextResetCounter();
     expect(first).toBeGreaterThan(priorCounter);
     expect(second).toBeGreaterThan(first);
+  });
+
+  it('validates user-entered NT4 WebSocket URLs and rejects invalid protocols or empty inputs', () => {
+    expect(validateNt4Url('  ws://127.0.0.1:5810/nt/frc-web-sim  ')).toEqual({
+      valid: true,
+      normalized: 'ws://127.0.0.1:5810/nt/frc-web-sim',
+    });
+    expect(validateNt4Url('wss://example.com:5810/nt/sim')).toEqual({
+      valid: true,
+      normalized: 'wss://example.com:5810/nt/sim',
+    });
+    expect(validateNt4Url('').valid).toBe(false);
+    expect(validateNt4Url('   ').valid).toBe(false);
+    expect(validateNt4Url('not-a-valid-url').valid).toBe(false);
+    expect(validateNt4Url('http://127.0.0.1:5810/nt/sim').valid).toBe(false);
+    expect(validateNt4Url('https://127.0.0.1:5810/nt/sim').valid).toBe(false);
   });
 });
