@@ -8,6 +8,8 @@ import type {
   SimStateSnapshot,
 } from './core/types';
 import { SimEngine } from './scene/simEngine';
+import type { ScenarioMetadata } from './training/scenarios';
+import type { TrainingStateSnapshot } from './training/trainingManager';
 import { HudController } from './ui/hudController';
 
 export interface FrcSimTestHook {
@@ -28,6 +30,11 @@ export interface FrcSimTestHook {
   setCadTransform: (scalePreset: CadScalePreset, rotationPreset: CadRotationPreset) => void;
   resetCad: () => void;
   setNt4Url: (url: string) => void;
+  listScenarios: () => ScenarioMetadata[];
+  startScenario: (id: string) => TrainingStateSnapshot;
+  stopScenario: () => void;
+  getScenarioState: () => TrainingStateSnapshot;
+  setTrainingDrawerOpen: (open: boolean) => void;
 }
 
 declare global {
@@ -57,6 +64,8 @@ async function bootstrap(): Promise<void> {
   let hud: HudController | null = null;
   const engine = new SimEngine(viewport, {
     onHudUpdate: (snap) => hud?.render(snap),
+    onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
+    onEscape: () => hud?.handleEscape(),
   });
   hud = new HudController(engine);
 
@@ -81,6 +90,14 @@ async function bootstrap(): Promise<void> {
     },
     resetCad: () => engine.cadLoader.resetToDefault(),
     setNt4Url: (url) => engine.nt4.setUrl(url),
+    listScenarios: () => engine.listScenarios(),
+    startScenario: (id) => {
+      hud?.setTrainingDrawerOpen(false);
+      return engine.startScenario(id);
+    },
+    stopScenario: () => engine.stopScenario(),
+    getScenarioState: () => engine.getScenarioState(),
+    setTrainingDrawerOpen: (open) => hud?.setTrainingDrawerOpen(open),
   };
 
   await engine.start();

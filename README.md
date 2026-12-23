@@ -66,6 +66,10 @@ Runs `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + V
 |-------------|--------|
 | `W` / `A` / `S` / `D` or Arrow Keys | Drive forward/back & strafe left/right (also supports Web Gamepad & WPILib Xbox controller) |
 | `Q` / `E` | Rotate counter-clockwise (CCW) / clockwise (CW) |
+| Hold `Shift` | **Precision Mode** (`35%` speed scale for tight bumper docking & alignment) |
+| `T` (or HUD button) | Open / close **Training Drills** menu (`web_sim`) or cycle drills (`unity_sim`) |
+| `Enter` | **Restart** the active training drill immediately |
+| `Esc` | **Exit** active training drill and return to Free Practice |
 | `1`, `2`, `3` | **Red Alliance Station POVs** (Left, Center, Right) |
 | `4`, `5`, `6` | **Blue Alliance Station POVs** (Left, Center, Right) |
 | `R` | **Robot-Mounted First-Person POV** |
@@ -74,6 +78,38 @@ Runs `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + V
 | `F` (or HUD button) | Toggle **Field-Relative** vs **Robot-Relative** driving |
 | `Backspace` (or HUD button) | Reset robot pose `(2.0, 4.115, 0°)` and scatterable field game pieces |
 | Drag & drop `.glb` / `.gltf` | Import custom Fusion 360 or Onshape robot CAD (try [`docs/assets/sample-maxswerve-cad.glb`](./docs/assets/sample-maxswerve-cad.glb)) |
+
+---
+
+## Driving Training Scenarios
+
+Practice swerve driving solo or with your full drive team using **6 built-in progressive training drills** (available in both `web_sim/` and `unity_sim/`) with live stopwatches, automated penalty tracking, **Gold / Silver / Bronze** medals, and saved Personal Bests.
+
+Press **`T`** (or click **Training Drills (T)**) to open the menu, **`Enter`** to restart the active drill, **`Esc`** to return to Free Practice, and hold **`Shift`** for Precision Mode (`35%` speed).
+
+| # | Drill | Difficulty | Skill Focus | Gold Target |
+|---|-------|------------|-------------|-------------|
+| 1 | **Figure-8 Swerve Slalom** (`figure8`) | Beginner | Swerve cornering, racing lines & flow (`+2.0 s` pylon hit) | `≤ 18 s` |
+| 2 | **Precision Bumper Docking** (`box-dock`) | Beginner | Alignment, heading control & `Shift` Precision Mode (`0.75 s` hold) | `≤ 20 s` |
+| 3 | **Field-Relative Orbit & Pirouette** (`field-rel-spin`) | Intermediate | Field-relative mastery while accumulating `≥ 360°` yaw spin | `≤ 16 s` |
+| 4 | **Game-Piece Delivery Cycle** (`cycle-rush`) | Intermediate | Match cycling & Rapier3D physics (push `3` × `5 kg` Notes into Blue Scoring Zone) | `≤ 25 s` |
+| 5 | **Defense Evasion Gauntlet** (`defense-gauntlet`) | Advanced | Dodging 2 patrolling Red-bumper defenders & cones (`+3.0 s` foul) | `≤ 22 s` |
+| 6 | **Far-Side Driver Station Challenge** (`blind-pov`) | Advanced | Far-end Red Station 1 (`1`) POV, `R` camera swaps & final dock | `≤ 24 s` |
+
+See the complete **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** for full target times, penalty rules, keyboard vs. Xbox/PS controller coaching cues, a 30-minute team practice progression, and Unity setup.
+
+### Training Drills Demo & Verified Screenshots
+
+- **Live Training Drills Showcase (Figure-8, Precision Dock, Defense Gauntlet & Cycle Rush):**
+  - Animated Preview: ![Driving Training Drills Demo](./docs/media/demo-training-drills.gif)
+  - Full H.264 MP4 Video: [`docs/media/demo-training-drills.mp4`](./docs/media/demo-training-drills.mp4)
+
+| Training Drill | Screenshot |
+|----------------|------------|
+| **Figure-8 Swerve Slalom** | ![Figure-8 Swerve Slalom Drill](./docs/media/07-training-figure8-slalom.png) |
+| **Precision Bumper Docking** | ![Precision Bumper Docking Drill](./docs/media/08-training-precision-dock.png) |
+| **Defense Evasion Gauntlet** | ![Defense Evasion Gauntlet Drill](./docs/media/09-training-defense-gauntlet.png) |
+| **Game-Piece Delivery Cycle** | ![Game-Piece Delivery Cycle Drill](./docs/media/10-training-cycle-rush.png) |
 
 ---
 
@@ -166,6 +202,7 @@ docker compose up --build
 
 ## Documentation
 
+- **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** — Student-friendly FRC Swerve Driver Training Guide covering all 6 built-in drills, medal targets, coaching cues, and a 30-minute team practice progression.
 - **[`BUILD_SPEC.md`](./BUILD_SPEC.md)** — Original architecture & executable build specification.
 - **[`docs/AXIS_CONVERSION.md`](./docs/AXIS_CONVERSION.md)** — Locked WPILib → Three.js & Unity coordinate transforms, camera positions, and sign checklist.
 - **[`docs/CAD_EXPORT_CHECKLIST.md`](./docs/CAD_EXPORT_CHECKLIST.md)** — Fusion 360 & Onshape export workflow, scale presets, and wheel calibration.

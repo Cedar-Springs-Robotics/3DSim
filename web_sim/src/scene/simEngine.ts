@@ -27,9 +27,14 @@ import { buildArena, type ArenaAssets } from './arenaBuilder';
 import { CadLoaderController } from './cadLoader';
 import { CameraRigController } from './cameraRig';
 import { buildRobot, type RobotVisualRig } from './robotBuilder';
+import type { ScenarioId, ScenarioMetadata } from '../training/scenarios';
+import { TrainingManager, type TrainingStateSnapshot } from '../training/trainingManager';
+import { TrainingVisuals } from '../training/trainingVisuals';
 
 export interface SimEngineCallbacks {
   onHudUpdate?: (snapshot: SimStateSnapshot) => void;
+  onToggleTrainingDrawer?: () => void;
+  onEscape?: () => void;
 }
 
 /**
@@ -49,6 +54,8 @@ export class SimEngine {
   public readonly localSim: LocalSwerveSim;
   public readonly physics: PhysicsWorld;
   public readonly input: InputManager;
+  public readonly training: TrainingManager;
+  public readonly trainingVisuals: TrainingVisuals;
 
   private container: HTMLElement;
   private mode: SimMode = 'visual';
@@ -59,6 +66,10 @@ export class SimEngine {
   private renderedX = 0;
   private renderedZ = 0;
   private renderedYawRad = 0;
+
+  // Brief NT4 reset grace window so stale in-flight telemetry never triggers phantom gates/penalties
+  private ntResetGraceSec = 0;
+  private ntResetTargetWpi: { x: number; y: number } | null = null;
 
   // Loop & timing state
   private rafId: number | null = null;
@@ -105,6 +116,8 @@ export class SimEngine {
     this.latestTelemetry = this.localSim.getTelemetry();
     this.nt4 = new Nt4Client();
     this.physics = new PhysicsWorld();
+    this.training = new TrainingManager();
+    this.trainingVisuals = new TrainingVisuals(this.scene);
 
     // Initialize visual pose at default WPILib spawn
     const startThree = wpiToThree(DEFAULT_ROBOT_X, DEFAULT_ROBOT_Y, 0);
@@ -120,7 +133,20 @@ export class SimEngine {
       onToggleFieldRelative: () => {
         this.pushHudNow();
       },
-      onReset: () => this.resetAll(),
+      onReset: () => {
+        if (this.training.getActiveId() !== 'free') {
+          this.restartScenario();
+        } else {
+          this.resetAll();
+        }
+      },
+      onToggleTrainingDrawer: () => this.callbacks.onToggleTrainingDrawer?.(),
+      onRestartScenario: () => {
+        if (this.training.getActiveId() !== 'free') {
+          this.restartScenario();
+        }
+      },
+      onEscape: () => this.callbacks.onEscape?.(),
     });
 
     this.boundResize = this.handleResize.bind(this);
@@ -152,6 +178,7 @@ export class SimEngine {
     window.removeEventListener('resize', this.boundResize);
     this.input.detach();
     this.nt4.dispose();
+    this.trainingVisuals.clear();
     this.cameraRig.dispose();
     this.renderer.dispose();
   }
@@ -210,14 +237,105 @@ export class SimEngine {
     this.pushHudNow();
   }
 
-  public resetAll(
-    wpiX = DEFAULT_ROBOT_X,
-    wpiY = DEFAULT_ROBOT_Y,
-    headingDeg = DEFAULT_ROBOT_HEADING_DEG,
-  ): void {
+  public listScenarios(): ScenarioMetadata[] {
+    return this.training.listScenarios();
+  }
+
+  public getScenarioState(): TrainingStateSnapshot {
+    return this.training.getState();
+  }
+
+  public startScenario(id: ScenarioId | string): TrainingStateSnapshot {
+    if (id === 'free') {
+      this.stopScenario();
+      return this.training.getState();
+    }
+
+    const def = this.training.startScenario(id as ScenarioId);
+    if (!def) {
+      this.stopScenario();
+      return this.training.getState();
+    }
+
+    // Build 3D props and configure clean arena physics for the drill
+    this.trainingVisuals.buildForScenario(def);
+    this.setDefaultGamePiecesVisible(false);
+
+    const initialDefenders = this.training.getState().defenders;
+    this.physics.setScenarioProps({
+      cones: def.cones.map((c) => ({
+        id: c.id,
+        wpiX: c.wpiX,
+        wpiY: c.wpiY,
+        radiusM: c.radiusM,
+      })),
+      defenders: def.defenders.map((d, idx) => ({
+        id: d.id,
+        wpiX: initialDefenders[idx]?.wpiX ?? d.wpiX,
+        wpiY: initialDefenders[idx]?.wpiY ?? (d.yMin + d.yMax) / 2,
+        headingDeg: initialDefenders[idx]?.headingDeg ?? 90,
+        halfExtentM: d.halfExtentM,
+      })),
+      targetPieces: def.targetPieces.map((p) => ({
+        id: p.id,
+        wpiX: p.wpiX,
+        wpiY: p.wpiY,
+        massKg: p.massKg,
+      })),
+    });
+
+    // Configure recommended mode, field-relative setting, and camera POV
+    this.setMode(def.recommendedMode);
+    if (def.forceFieldRelative !== undefined) {
+      this.input.setFieldRelative(def.forceFieldRelative);
+    }
+    this.cameraRig.setCamera(def.recommendedCamera);
+
+    // Reset robot pose cleanly in both local sim and live NT4 backend
+    this.resetRobotPoseOnly(def.startPose.wpiX, def.startPose.wpiY, def.startPose.headingDeg);
+    if (this.nt4.hasLiveTelemetry()) {
+      this.ntResetGraceSec = 0.25;
+      this.ntResetTargetWpi = { x: def.startPose.wpiX, y: def.startPose.wpiY };
+    }
+
+    const state = this.training.getState();
+    this.trainingVisuals.update(0, state, this.physics.getScenarioPieceTransforms());
+    this.pushHudNow();
+    return state;
+  }
+
+  public stopScenario(): void {
+    this.training.stopScenario();
+    this.trainingVisuals.clear();
+    this.physics.clearScenarioProps();
+    this.setDefaultGamePiecesVisible(true);
+    this.ntResetGraceSec = 0;
+    this.ntResetTargetWpi = null;
+    this.pushHudNow();
+  }
+
+  public restartScenario(): TrainingStateSnapshot {
+    const activeId = this.training.getActiveId();
+    if (activeId === 'free') {
+      return this.training.getState();
+    }
+    return this.startScenario(activeId);
+  }
+
+  private setDefaultGamePiecesVisible(visible: boolean): void {
+    this.physics.setDefaultPiecesActive(visible);
+    for (const mesh of this.arena.gamePieceMeshes.values()) {
+      mesh.visible = visible;
+    }
+    if (visible) {
+      this.syncGamePieceMeshes();
+    }
+  }
+
+  private resetRobotPoseOnly(wpiX: number, wpiY: number, headingDeg: number): void {
     this.localSim.reset(wpiX, wpiY, headingDeg);
+    this.latestTelemetry = this.localSim.getTelemetry();
     this.nt4.publishReset(wpiX, wpiY, headingDeg);
-    this.physics.resetGamePieces();
 
     const pos = wpiToThree(wpiX, wpiY, 0);
     const yaw = wpiHeadingToThreeYawRad(headingDeg);
@@ -226,6 +344,15 @@ export class SimEngine {
     this.renderedYawRad = yaw;
     this.physics.teleportRobot(pos.x, pos.z, yaw);
     this.applyRobotTransform(pos.x, pos.z, yaw);
+  }
+
+  public resetAll(
+    wpiX = DEFAULT_ROBOT_X,
+    wpiY = DEFAULT_ROBOT_Y,
+    headingDeg = DEFAULT_ROBOT_HEADING_DEG,
+  ): void {
+    this.resetRobotPoseOnly(wpiX, wpiY, headingDeg);
+    this.physics.resetGamePieces();
     this.syncGamePieceMeshes();
     this.pushHudNow();
   }
@@ -248,6 +375,8 @@ export class SimEngine {
   public getSnapshot(): SimStateSnapshot {
     const live = this.nt4.hasLiveTelemetry();
     const renderedWpi = threeToWpi(this.renderedX, 0, this.renderedZ);
+    const scenarioPieces = this.physics.isReady() ? this.physics.getScenarioPieceSnapshots() : [];
+    const defaultPieces = this.physics.isReady() ? this.physics.getGamePieceSnapshots() : [];
 
     return {
       connection: {
@@ -273,7 +402,8 @@ export class SimEngine {
         threeYawRad: this.renderedYawRad,
       },
       cad: this.cadLoader.getStatus(),
-      gamePieces: this.physics.isReady() ? this.physics.getGamePieceSnapshots() : [],
+      gamePieces: scenarioPieces.length > 0 ? scenarioPieces : defaultPieces,
+      training: this.training.getState(),
     };
   }
 
@@ -307,15 +437,39 @@ export class SimEngine {
 
     // 3. Fuse telemetry: NT4 LIVE when backend is streaming, otherwise smooth LOCAL SIM fallback
     if (this.nt4.hasLiveTelemetry()) {
-      this.latestTelemetry = this.nt4.readTelemetry(this.latestTelemetry);
-      this.localSim.syncFromTelemetry(this.latestTelemetry);
+      const liveTel = this.nt4.readTelemetry(this.latestTelemetry);
+      if (this.ntResetGraceSec > 0 && this.ntResetTargetWpi) {
+        const distToReset = Math.hypot(
+          liveTel.x - this.ntResetTargetWpi.x,
+          liveTel.y - this.ntResetTargetWpi.y,
+        );
+        if (distToReset < 0.6) {
+          this.ntResetGraceSec = 0;
+          this.ntResetTargetWpi = null;
+          this.latestTelemetry = liveTel;
+          this.localSim.syncFromTelemetry(this.latestTelemetry);
+        } else {
+          this.ntResetGraceSec = Math.max(0, this.ntResetGraceSec - dtSec);
+        }
+      } else {
+        this.latestTelemetry = liveTel;
+        this.localSim.syncFromTelemetry(this.latestTelemetry);
+      }
     } else {
+      this.ntResetGraceSec = 0;
+      this.ntResetTargetWpi = null;
       this.latestTelemetry = this.localSim.step(driveCmd, dtSec);
     }
 
     // 4. Convert WPILib pose -> Three.js target pose
     const targetPos = wpiToThree(this.latestTelemetry.x, this.latestTelemetry.y, 0);
     const targetYawRad = wpiHeadingToThreeYawRad(this.latestTelemetry.headingDeg);
+
+    // 4b. Sync kinematic defender positions into Rapier3D before stepping physics
+    const preTrainingState = this.training.getState();
+    if (preTrainingState.defenders.length > 0) {
+      this.physics.updateScenarioDefenders(preTrainingState.defenders);
+    }
 
     // 5. Step Rapier3D physics world & apply Visual-Only vs Physics-Interaction robot placement
     const physPose = this.physics.step(dtSec, targetPos.x, targetPos.z, targetYawRad);
@@ -346,8 +500,47 @@ export class SimEngine {
     // 6. Animate all 4 REV MAXSwerve modules (steer angle + rolling wheel spin)
     this.robot.updateModules(this.latestTelemetry.modules, dtSec);
 
-    // 7. Sync all 10 dynamic 5 kg game piece meshes from Rapier3D
+    // 7. Sync dynamic game piece meshes from Rapier3D
     this.syncGamePieceMeshes();
+
+    // 7b. Step active Training Scenario state machine & animate 3D training props
+    const activeWpiPose =
+      this.mode === 'physics'
+        ? threeToWpi(this.renderedX, 0, this.renderedZ)
+        : { x: this.latestTelemetry.x, y: this.latestTelemetry.y, z: 0 };
+    const activeHeadingDeg =
+      this.mode === 'physics'
+        ? threeYawRadToWpiHeadingDeg(this.renderedYawRad)
+        : this.latestTelemetry.headingDeg;
+    const robotSpeedMps = Math.hypot(this.latestTelemetry.vx, this.latestTelemetry.vy);
+    const scenarioPieceInputs = this.physics.isReady()
+      ? this.physics.getScenarioPieceSnapshots().map((p) => ({
+          id: p.id,
+          wpiX: p.wpiPosition.x,
+          wpiY: p.wpiPosition.y,
+        }))
+      : [];
+
+    const trainingState = this.training.step(
+      dtSec,
+      {
+        wpiX: activeWpiPose.x,
+        wpiY: activeWpiPose.y,
+        headingDeg: activeHeadingDeg,
+        speedMps: robotSpeedMps,
+      },
+      scenarioPieceInputs,
+    );
+    if (trainingState.id !== 'free') {
+      this.trainingVisuals.update(
+        dtSec,
+        trainingState,
+        this.physics.isReady() ? this.physics.getScenarioPieceTransforms() : [],
+      );
+      if (trainingState.status === 'completed' && preTrainingState.status !== 'completed') {
+        this.pushHudNow();
+      }
+    }
 
     // 8. Update active camera (OrbitControls or Robot-Mounted POV) & render frame
     this.cameraRig.update();

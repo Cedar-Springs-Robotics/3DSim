@@ -14,7 +14,7 @@
     <div id="viewport"></div>
 
     <div class="hud-layer">
-      <!-- Top Row: Telemetry (Left) + Mode & CAD Import (Right) -->
+      <!-- Top Row: Telemetry (Left) + Active Drill Pill (Center) + Mode & CAD Import (Right) -->
       <div class="hud-row">
         <section class="glass-card" id="hud-telemetry">
           <div class="brand-row">
@@ -83,8 +83,43 @@
           </div>
         </section>
 
+        <!-- Top-Center Active Training Drill Pill (hidden during Free Practice) -->
+        <section class="glass-card training-pill hidden" id="training-active-pill" aria-live="polite">
+          <div class="training-pill-top">
+            <div class="training-pill-title-wrap">
+              <span class="diff-badge" id="training-pill-diff">BEGINNER</span>
+              <span class="training-pill-title" id="training-pill-title">Figure-8 Swerve Slalom</span>
+            </div>
+            <div class="training-pill-actions">
+              <button id="btn-training-restart" type="button" class="mini-icon-btn" title="Restart Drill (Enter)">↻</button>
+              <button id="btn-training-exit" type="button" class="mini-icon-btn" title="Exit to Free Practice (Esc)">✕</button>
+            </div>
+          </div>
+
+          <div class="training-pill-metrics">
+            <span class="training-timer" id="training-pill-timer">00.00s</span>
+            <span class="training-penalty-chip" id="training-pill-penalty">+0.0s</span>
+            <span class="training-progress-chip" id="training-pill-progress">Gate 1/8</span>
+          </div>
+
+          <div class="training-meter-wrap hidden" id="training-meter-wrap">
+            <div class="training-meter-head">
+              <span id="training-meter-label">Hold Steady</span>
+              <span id="training-meter-val">0%</span>
+            </div>
+            <div class="training-meter-track">
+              <div class="training-meter-fill" id="training-meter-fill"></div>
+            </div>
+          </div>
+
+          <div class="training-tip" id="training-pill-tip">Drive smoothly through the cyan gate!</div>
+        </section>
+
         <div class="right-stack">
           <div class="action-strip">
+            <button id="btn-training-drawer" type="button" class="pill-btn training-btn">
+              Training Drills (T)
+            </button>
             <button id="btn-mode-toggle" type="button" class="pill-btn mode-pill mode-visual">
               VISUAL ONLY (P)
             </button>
@@ -146,11 +181,66 @@
           <kbd>Q</kbd><kbd>E</kbd> Rotate ·
           <kbd>Shift</kbd> Slow ·
           <kbd>1</kbd>–<kbd>6</kbd> Stations ·
-          <kbd>R</kbd> Robot POV ·
+          <kbd>R</kbd> Robot ·
           <kbd>0</kbd> Orbit ·
           <kbd>P</kbd> Physics ·
           <kbd>F</kbd> Field-Rel ·
-          <kbd>⌫</kbd> Reset
+          <kbd>T</kbd> Drills ·
+          <kbd>Enter</kbd> Retry ·
+          <kbd>Esc</kbd> Exit
+        </div>
+      </div>
+    </div>
+
+    <!-- Training Drills Drawer Modal -->
+    <div class="training-drawer-backdrop hidden" id="training-drawer-backdrop">
+      <aside class="glass-card training-drawer" id="training-drawer" role="dialog" aria-label="Driver Training Drills">
+        <div class="training-drawer-header">
+          <div>
+            <h2>FRC Driver Training Drills</h2>
+            <p class="training-drawer-sub">6 coach-approved swerve scenarios · Press <kbd>T</kbd> to toggle</p>
+          </div>
+          <button id="btn-training-drawer-close" type="button" class="small-btn">Close (Esc)</button>
+        </div>
+
+        <div class="training-free-bar">
+          <div>
+            <strong>Free Practice</strong>
+            <span>Open field with all 10 dynamic 5 kg game pieces</span>
+          </div>
+          <button id="btn-select-free" type="button" class="small-btn">Free Practice</button>
+        </div>
+
+        <div class="training-grid" id="training-scenario-grid"></div>
+      </aside>
+    </div>
+
+    <!-- Drill Completion Overlay -->
+    <div class="training-complete-backdrop hidden" id="training-complete-overlay">
+      <div class="glass-card training-complete-card">
+        <div class="complete-badges">
+          <span class="medal-badge" id="complete-medal-badge">GOLD MEDAL</span>
+          <span class="pb-new-badge hidden" id="complete-pb-badge">NEW PERSONAL BEST!</span>
+        </div>
+        <h2 id="complete-title">Figure-8 Swerve Slalom</h2>
+        <div class="complete-stats">
+          <div class="complete-stat">
+            <span class="metric-label">Final Time</span>
+            <span class="complete-stat-val accent" id="complete-final-time">15.42s</span>
+          </div>
+          <div class="complete-stat">
+            <span class="metric-label">Drive Time</span>
+            <span class="complete-stat-val" id="complete-raw-time">15.42s</span>
+          </div>
+          <div class="complete-stat">
+            <span class="metric-label">Penalties</span>
+            <span class="complete-stat-val" id="complete-penalty-time">+0.0s (0)</span>
+          </div>
+        </div>
+        <div class="complete-actions">
+          <button id="btn-complete-retry" type="button" class="pill-btn active-blue">Retry (Enter)</button>
+          <button id="btn-complete-next" type="button" class="pill-btn training-btn">Next Drill →</button>
+          <button id="btn-complete-free" type="button" class="pill-btn reset-btn">Free Practice</button>
         </div>
       </div>
     </div>

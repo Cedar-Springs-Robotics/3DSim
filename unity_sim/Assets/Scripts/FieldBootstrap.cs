@@ -20,6 +20,7 @@ namespace FrcSim
         public RobotPoseBridge robotPoseBridge;
         public CameraRigController cameraRigController;
         public ModeToggle modeToggle;
+        public TrainingScenarioController trainingScenarioController;
 
         [Header("Field & Physics Settings")]
         public float gamePieceMassKg = 5.0f;
@@ -38,6 +39,7 @@ namespace FrcSim
             {
                 EnsureHudCanvas();
             }
+            EnsureTrainingController();
         }
 
         private void Update()
@@ -58,7 +60,7 @@ namespace FrcSim
 
             m_hudStatusText.text =
                 $"{status} | Mode [P]: {mode} | Cam [1-6/R/0]: {cam}\n" +
-                $"Pose (WPI): X={wx:F2} m  Y={wy:F2} m  Hdg={hdg:F1} deg | Drive: WASD/QE  F=FieldRel  Backspace=Reset";
+                $"Pose (WPI): X={wx:F2} m  Y={wy:F2} m  Hdg={hdg:F1} deg | Drive: WASD/QE  F=FieldRel  T=Training  Backspace=Reset";
         }
 
         private void EnsureNetworkTablesReader()
@@ -375,6 +377,28 @@ namespace FrcSim
             modeToggle.toggleButton = btn;
             modeToggle.fallbackUiText = btnLabel;
             modeToggle.UpdateText();
+        }
+
+        private void EnsureTrainingController()
+        {
+            if (trainingScenarioController == null)
+            {
+                trainingScenarioController = FindObjectOfType<TrainingScenarioController>();
+            }
+            if (trainingScenarioController == null)
+            {
+                var go = new GameObject("TrainingScenarioController");
+                trainingScenarioController = go.AddComponent<TrainingScenarioController>();
+            }
+
+            trainingScenarioController.robotPoseBridge = robotPoseBridge;
+            trainingScenarioController.cameraRigController = cameraRigController;
+            trainingScenarioController.modeToggle = modeToggle;
+            var canvasGo = GameObject.Find("SimHudCanvas");
+            if (canvasGo != null)
+            {
+                trainingScenarioController.hudCanvas = canvasGo.GetComponent<Canvas>();
+            }
         }
 
         private static Transform CreateStationCamera(Transform parent, string camName, Vector3 position, Vector3 lookTarget)

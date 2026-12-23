@@ -10,6 +10,9 @@ export interface InputCallbacks {
   onToggleMode: () => void;
   onToggleFieldRelative: () => void;
   onReset: () => void;
+  onToggleTrainingDrawer?: () => void;
+  onRestartScenario?: () => void;
+  onEscape?: () => void;
 }
 
 const KEY_TO_CAMERA: Record<string, CameraId> = {
@@ -107,6 +110,24 @@ export class InputManager {
       e.preventDefault();
       this.fieldRelative = !this.fieldRelative;
       this.callbacks.onToggleFieldRelative();
+      return;
+    }
+
+    if (e.code === 'KeyT') {
+      e.preventDefault();
+      this.callbacks.onToggleTrainingDrawer?.();
+      return;
+    }
+
+    if (e.code === 'Enter') {
+      e.preventDefault();
+      this.callbacks.onRestartScenario?.();
+      return;
+    }
+
+    if (e.code === 'Escape') {
+      e.preventDefault();
+      this.callbacks.onEscape?.();
       return;
     }
 

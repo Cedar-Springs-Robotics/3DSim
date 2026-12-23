@@ -7,8 +7,27 @@ import {
   ROBOT_MASS_KG,
   STAGE_PILLAR_SPAWNS,
 } from '../core/constants';
-import { threeToWpi, wpiToThree, wrapAngleRad } from '../core/axisConverter';
+import { threeToWpi, wpiHeadingToThreeYawRad, wpiToThree, wrapAngleRad } from '../core/axisConverter';
 import type { GamePieceSnapshot, SimMode, Vec3 } from '../core/types';
+
+export interface ScenarioPhysicsConfig {
+  cones?: ReadonlyArray<{ id: string; wpiX: number; wpiY: number; radiusM: number }>;
+  defenders?: ReadonlyArray<{
+    id: string;
+    wpiX: number;
+    wpiY: number;
+    headingDeg: number;
+    halfExtentM: number;
+  }>;
+  targetPieces?: ReadonlyArray<{ id: string; wpiX: number; wpiY: number; massKg: number }>;
+}
+
+export interface ScenarioDefenderUpdate {
+  id: string;
+  wpiX: number;
+  wpiY: number;
+  headingDeg: number;
+}
 
 export interface GamePieceBody {
   id: string;
@@ -39,6 +58,10 @@ export class PhysicsWorld {
   private robotBody!: RAPIER.RigidBody;
   private robotCollider!: RAPIER.Collider;
   private pieces: GamePieceBody[] = [];
+  private scenarioConeBodies: RAPIER.RigidBody[] = [];
+  private scenarioDefenders = new Map<string, RAPIER.RigidBody>();
+  private scenarioPieces: GamePieceBody[] = [];
+  private defaultPiecesActive = true;
   private mode: SimMode = 'visual';
 
   // Incremental target tracking so wall-blocking doesn't cause sticky windup
@@ -232,12 +255,173 @@ export class PhysicsWorld {
   public resetGamePieces(): void {
     if (!this.initialized) return;
     for (const p of this.pieces) {
+      if (!this.defaultPiecesActive) {
+        p.body.setEnabled(false);
+        p.body.setTranslation({ x: p.spawnThree.x, y: -10, z: p.spawnThree.z }, true);
+        continue;
+      }
+      p.body.setEnabled(true);
       p.body.setTranslation(p.spawnThree, true);
       p.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
       p.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
       p.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       p.body.wakeUp();
     }
+  }
+
+  /**
+   * Enables or parks the 10 default Free-Practice game pieces so active training drills
+   * (like Cycle Rush or Defense Gauntlet) have a clean, uncluttered arena.
+   */
+  public setDefaultPiecesActive(active: boolean): void {
+    this.defaultPiecesActive = active;
+    if (!this.initialized) return;
+    this.resetGamePieces();
+  }
+
+  public clearScenarioProps(): void {
+    if (!this.initialized) {
+      this.scenarioConeBodies = [];
+      this.scenarioDefenders.clear();
+      this.scenarioPieces = [];
+      return;
+    }
+    for (const body of this.scenarioConeBodies) {
+      this.world.removeRigidBody(body);
+    }
+    this.scenarioConeBodies = [];
+
+    for (const body of this.scenarioDefenders.values()) {
+      this.world.removeRigidBody(body);
+    }
+    this.scenarioDefenders.clear();
+
+    for (const piece of this.scenarioPieces) {
+      this.world.removeRigidBody(piece.body);
+    }
+    this.scenarioPieces = [];
+  }
+
+  public setScenarioProps(config: ScenarioPhysicsConfig): void {
+    this.clearScenarioProps();
+    if (!this.initialized) return;
+
+    // 1. Static cone obstacles
+    if (config.cones) {
+      for (const cone of config.cones) {
+        const pos = wpiToThree(cone.wpiX, cone.wpiY, 0);
+        const coneBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+        const coneCollider = RAPIER.ColliderDesc.cylinder(0.28, Math.max(0.12, cone.radiusM * 0.85))
+          .setTranslation(pos.x, 0.28, pos.z)
+          .setFriction(0.2)
+          .setRestitution(0.15);
+        this.world.createCollider(coneCollider, coneBody);
+        this.scenarioConeBodies.push(coneBody);
+      }
+    }
+
+    // 2. Kinematic patrolling Defender robots (physically block/bump the player robot!)
+    if (config.defenders) {
+      for (const def of config.defenders) {
+        const pos = wpiToThree(def.wpiX, def.wpiY, 0);
+        const yaw = wpiHeadingToThreeYawRad(def.headingDeg);
+        const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased()
+          .setTranslation(pos.x, ROBOT_BODY_CENTER_Y, pos.z)
+          .setRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+        const body = this.world.createRigidBody(bodyDesc);
+        const col = RAPIER.ColliderDesc.cuboid(
+          def.halfExtentM,
+          ROBOT_HALF_HEIGHT,
+          def.halfExtentM,
+        )
+          .setFriction(0.25)
+          .setRestitution(0.12);
+        this.world.createCollider(col, body);
+        this.scenarioDefenders.set(def.id, body);
+      }
+    }
+
+    // 3. Dynamic 5 kg scenario target Notes (e.g. Cycle Rush)
+    if (config.targetPieces) {
+      for (const spawn of config.targetPieces) {
+        const three = wpiToThree(spawn.wpiX, spawn.wpiY, 0);
+        const y = PIECE_NOTE_HALF_H + 0.005;
+        const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(three.x, y, three.z)
+          .setLinearDamping(0.85)
+          .setAngularDamping(1.1)
+          .setCcdEnabled(true);
+        const body = this.world.createRigidBody(bodyDesc);
+        body.setEnabledRotations(false, true, false, true);
+
+        const colliderDesc = RAPIER.ColliderDesc.cylinder(PIECE_NOTE_HALF_H, 0.18)
+          .setMass(spawn.massKg)
+          .setFriction(0.45)
+          .setRestitution(0.35);
+        this.world.createCollider(colliderDesc, body);
+
+        this.scenarioPieces.push({
+          id: spawn.id,
+          kind: 'note',
+          massKg: spawn.massKg,
+          spawnThree: { x: three.x, y, z: three.z },
+          body,
+        });
+      }
+    }
+  }
+
+  public updateScenarioDefenders(updates: ReadonlyArray<ScenarioDefenderUpdate>): void {
+    if (!this.initialized || updates.length === 0) return;
+    for (const u of updates) {
+      const body = this.scenarioDefenders.get(u.id);
+      if (!body) continue;
+      const pos = wpiToThree(u.wpiX, u.wpiY, 0);
+      const yaw = wpiHeadingToThreeYawRad(u.headingDeg);
+      body.setNextKinematicTranslation({ x: pos.x, y: ROBOT_BODY_CENTER_Y, z: pos.z });
+      body.setNextKinematicRotation({
+        x: 0,
+        y: Math.sin(yaw / 2),
+        z: 0,
+        w: Math.cos(yaw / 2),
+      });
+    }
+  }
+
+  public getScenarioPieceTransforms(): Array<{
+    id: string;
+    kind: 'note' | 'cube';
+    position: Vec3;
+    quaternion: { x: number; y: number; z: number; w: number };
+  }> {
+    return this.scenarioPieces.map((p) => {
+      const t = p.body.translation();
+      const r = p.body.rotation();
+      return {
+        id: p.id,
+        kind: p.kind,
+        position: { x: t.x, y: t.y, z: t.z },
+        quaternion: { x: r.x, y: r.y, z: r.z, w: r.w },
+      };
+    });
+  }
+
+  public getScenarioPieceSnapshots(): GamePieceSnapshot[] {
+    return this.scenarioPieces.map((p) => {
+      const t = p.body.translation();
+      const v = p.body.linvel();
+      const wpi = threeToWpi(t.x, t.y, t.z);
+      const displacement = Math.hypot(t.x - p.spawnThree.x, t.z - p.spawnThree.z);
+      return {
+        id: p.id,
+        kind: p.kind,
+        massKg: p.massKg,
+        wpiPosition: wpi,
+        threePosition: { x: t.x, y: t.y, z: t.z },
+        speed: Math.hypot(v.x, v.y, v.z),
+        displacementFromSpawn: displacement,
+      };
+    });
   }
 
   /**

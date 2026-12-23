@@ -6,6 +6,8 @@ import type {
   SimStateSnapshot,
 } from '../core/types';
 import type { SimEngine } from '../scene/simEngine';
+import { TRAINING_SCENARIOS, type MedalTier, type ScenarioId } from '../training/scenarios';
+import type { TrainingStateSnapshot } from '../training/trainingManager';
 
 const CAMERA_ORDER: CameraId[] = [
   'red-left',
@@ -48,6 +50,35 @@ export class HudController {
   private cameraButtons = new Map<CameraId, HTMLButtonElement>();
   private swerveVectors: SVGLineElement[] = [];
   private swerveLabels: HTMLElement[] = [];
+
+  // Training Drills HUD elements
+  private trainingDrawerBackdropEl!: HTMLElement;
+  private trainingGridEl!: HTMLElement;
+  private trainingActivePillEl!: HTMLElement;
+  private trainingPillDiffEl!: HTMLElement;
+  private trainingPillTitleEl!: HTMLElement;
+  private trainingPillTimerEl!: HTMLElement;
+  private trainingPillPenaltyEl!: HTMLElement;
+  private trainingPillProgressEl!: HTMLElement;
+  private trainingMeterWrapEl!: HTMLElement;
+  private trainingMeterLabelEl!: HTMLElement;
+  private trainingMeterValEl!: HTMLElement;
+  private trainingMeterFillEl!: HTMLElement;
+  private trainingPillTipEl!: HTMLElement;
+
+  // Completion card elements
+  private completeOverlayEl!: HTMLElement;
+  private completeMedalBadgeEl!: HTMLElement;
+  private completePbBadgeEl!: HTMLElement;
+  private completeTitleEl!: HTMLElement;
+  private completeFinalTimeEl!: HTMLElement;
+  private completeRawTimeEl!: HTMLElement;
+  private completePenaltyTimeEl!: HTMLElement;
+  private completeNextBtnEl!: HTMLButtonElement;
+
+  private trainingDrawerOpen = false;
+  private lastDrawerRenderKey = '';
+  private lastCompletedKey = '';
 
   constructor(engine: SimEngine) {
     this.engine = engine;
@@ -99,6 +130,30 @@ export class HudController {
       );
       this.swerveLabels.push(document.getElementById(`swerve-lbl-${i}`)!);
     }
+
+    // Bind Training Drills HUD & Drawer elements
+    this.trainingDrawerBackdropEl = document.getElementById('training-drawer-backdrop')!;
+    this.trainingGridEl = document.getElementById('training-scenario-grid')!;
+    this.trainingActivePillEl = document.getElementById('training-active-pill')!;
+    this.trainingPillDiffEl = document.getElementById('training-pill-diff')!;
+    this.trainingPillTitleEl = document.getElementById('training-pill-title')!;
+    this.trainingPillTimerEl = document.getElementById('training-pill-timer')!;
+    this.trainingPillPenaltyEl = document.getElementById('training-pill-penalty')!;
+    this.trainingPillProgressEl = document.getElementById('training-pill-progress')!;
+    this.trainingMeterWrapEl = document.getElementById('training-meter-wrap')!;
+    this.trainingMeterLabelEl = document.getElementById('training-meter-label')!;
+    this.trainingMeterValEl = document.getElementById('training-meter-val')!;
+    this.trainingMeterFillEl = document.getElementById('training-meter-fill')!;
+    this.trainingPillTipEl = document.getElementById('training-pill-tip')!;
+
+    this.completeOverlayEl = document.getElementById('training-complete-overlay')!;
+    this.completeMedalBadgeEl = document.getElementById('complete-medal-badge')!;
+    this.completePbBadgeEl = document.getElementById('complete-pb-badge')!;
+    this.completeTitleEl = document.getElementById('complete-title')!;
+    this.completeFinalTimeEl = document.getElementById('complete-final-time')!;
+    this.completeRawTimeEl = document.getElementById('complete-raw-time')!;
+    this.completePenaltyTimeEl = document.getElementById('complete-penalty-time')!;
+    this.completeNextBtnEl = document.getElementById('btn-complete-next') as HTMLButtonElement;
   }
 
   private wireEvents(): void {
@@ -131,7 +186,48 @@ export class HudController {
 
     // Reset robot & field game pieces
     document.getElementById('btn-reset')!.addEventListener('click', () => {
-      this.engine.resetAll();
+      if (this.engine.training.getActiveId() !== 'free') {
+        this.engine.restartScenario();
+      } else {
+        this.engine.resetAll();
+      }
+    });
+
+    // Training Drills Drawer & Pill controls
+    document.getElementById('btn-training-drawer')!.addEventListener('click', () => {
+      this.toggleTrainingDrawer();
+    });
+    document.getElementById('btn-training-drawer-close')!.addEventListener('click', () => {
+      this.setTrainingDrawerOpen(false);
+    });
+    this.trainingDrawerBackdropEl.addEventListener('click', (e) => {
+      if (e.target === this.trainingDrawerBackdropEl) {
+        this.setTrainingDrawerOpen(false);
+      }
+    });
+    document.getElementById('btn-select-free')!.addEventListener('click', () => {
+      this.engine.stopScenario();
+      this.setTrainingDrawerOpen(false);
+    });
+    document.getElementById('btn-training-restart')!.addEventListener('click', () => {
+      this.engine.restartScenario();
+    });
+    document.getElementById('btn-training-exit')!.addEventListener('click', () => {
+      this.engine.stopScenario();
+    });
+
+    // Completion Card buttons
+    document.getElementById('btn-complete-retry')!.addEventListener('click', () => {
+      this.engine.restartScenario();
+    });
+    this.completeNextBtnEl.addEventListener('click', () => {
+      const nextId = this.engine.getScenarioState().nextScenarioId;
+      if (nextId) {
+        this.engine.startScenario(nextId);
+      }
+    });
+    document.getElementById('btn-complete-free')!.addEventListener('click', () => {
+      this.engine.stopScenario();
     });
 
     // Collapsible CAD panel
@@ -199,6 +295,153 @@ export class HudController {
       this.cadStatusEl.textContent = `${res.fileName} (${res.meshCount} meshes, ${res.sizeMeters.x.toFixed(2)}×${res.sizeMeters.z.toFixed(2)}m)`;
     } catch (err) {
       this.cadStatusEl.textContent = `Load error: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  public setTrainingDrawerOpen(open: boolean): void {
+    this.trainingDrawerOpen = open;
+    this.trainingDrawerBackdropEl.classList.toggle('hidden', !open);
+    if (open) {
+      this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+    }
+  }
+
+  public toggleTrainingDrawer(): void {
+    this.setTrainingDrawerOpen(!this.trainingDrawerOpen);
+  }
+
+  public handleEscape(): void {
+    if (this.trainingDrawerOpen) {
+      this.setTrainingDrawerOpen(false);
+      return;
+    }
+    if (this.engine.training.getActiveId() !== 'free') {
+      this.engine.stopScenario();
+    }
+  }
+
+  private medalDisplayText(medal: MedalTier): string {
+    switch (medal) {
+      case 'gold':
+        return 'GOLD';
+      case 'silver':
+        return 'SILVER';
+      case 'bronze':
+        return 'BRONZE';
+      default:
+        return 'COMPLETE';
+    }
+  }
+
+  private renderTrainingDrawer(training: TrainingStateSnapshot, force = false): void {
+    const key = `${training.id}|${JSON.stringify(training.personalBests)}`;
+    if (!force && key === this.lastDrawerRenderKey) return;
+    this.lastDrawerRenderKey = key;
+
+    this.trainingGridEl.innerHTML = '';
+    for (const def of TRAINING_SCENARIOS) {
+      const pb = training.personalBests[def.id];
+      const isActive = training.id === def.id;
+      const card = document.createElement('article');
+      card.className = `scenario-card${isActive ? ' active' : ''}`;
+      card.dataset.scenarioId = def.id;
+
+      const diffClass = def.difficulty.toLowerCase();
+      const pbText = pb
+        ? `PB: ${pb.bestTimeSec.toFixed(2)}s · ${this.medalDisplayText(pb.medal)}`
+        : 'No PB yet';
+
+      card.innerHTML = `
+        <div class="scenario-card-top">
+          <span class="diff-badge ${diffClass}">${def.difficulty}</span>
+          <span class="scenario-skill">${def.skillTag}</span>
+        </div>
+        <h3>${def.order}. ${def.title}</h3>
+        <p>${def.description}</p>
+        <div class="scenario-card-meta">
+          <span class="scenario-medals">G ≤${def.medals.goldSec}s · S ≤${def.medals.silverSec}s · B ≤${def.medals.bronzeSec}s</span>
+          <span class="scenario-pb">${pbText}</span>
+        </div>
+        <div class="scenario-card-foot">
+          <span class="scenario-medals">${def.recommendedMode === 'physics' ? 'Physics Mode' : 'Visual / Swerve'}</span>
+          <button type="button" class="scenario-start-btn">${isActive ? 'Restart Drill' : 'Start Drill'}</button>
+        </div>
+      `;
+
+      const startBtn = card.querySelector('.scenario-start-btn') as HTMLButtonElement;
+      startBtn.addEventListener('click', () => {
+        this.setTrainingDrawerOpen(false);
+        this.engine.startScenario(def.id as ScenarioId);
+      });
+
+      this.trainingGridEl.appendChild(card);
+    }
+  }
+
+  private renderTrainingHud(training: TrainingStateSnapshot): void {
+    const isActive = training.id !== 'free';
+    this.trainingActivePillEl.classList.toggle('hidden', !isActive);
+
+    if (isActive) {
+      const diffText = training.difficulty ?? 'DRILL';
+      this.trainingPillDiffEl.textContent = diffText;
+      this.trainingPillDiffEl.className = `diff-badge ${diffText.toLowerCase()}`;
+      this.trainingPillTitleEl.textContent = training.title;
+
+      this.trainingPillTimerEl.textContent = `${training.totalSec.toFixed(2).padStart(5, '0')}s`;
+      const hasPen = training.penaltySec > 0;
+      this.trainingPillPenaltyEl.textContent =
+        training.penaltyFlashSec > 0 && training.lastPenaltyReason
+          ? training.lastPenaltyReason
+          : `+${training.penaltySec.toFixed(1)}s`;
+      this.trainingPillPenaltyEl.classList.toggle('has-penalty', hasPen);
+      this.trainingActivePillEl.classList.toggle('penalty-flash', training.penaltyFlashSec > 0);
+
+      this.trainingPillProgressEl.textContent = training.progressLabel;
+      this.trainingPillTipEl.textContent = training.coachingTip;
+
+      // Live meter bar (Dock Hold Progress OR Field-Relative Spin Meter)
+      if (training.activeTarget?.kind === 'dock') {
+        const pct = Math.round(training.dockHoldProgress * 100);
+        this.trainingMeterWrapEl.classList.remove('hidden');
+        this.trainingMeterLabelEl.textContent = training.dockAligned ? 'Holding Steady' : 'Dock Alignment';
+        this.trainingMeterValEl.textContent = `${pct}%`;
+        this.trainingMeterFillEl.style.width = `${pct}%`;
+      } else if (training.requiredSpinDeg > 0) {
+        const pct = Math.min(100, Math.round((training.cumulativeSpinDeg / training.requiredSpinDeg) * 100));
+        this.trainingMeterWrapEl.classList.remove('hidden');
+        this.trainingMeterLabelEl.textContent = 'Spin Requirement';
+        this.trainingMeterValEl.textContent = `Spin: ${Math.round(training.cumulativeSpinDeg)}° / ${training.requiredSpinDeg}°`;
+        this.trainingMeterFillEl.style.width = `${pct}%`;
+      } else {
+        this.trainingMeterWrapEl.classList.add('hidden');
+      }
+    }
+
+    // Completion Overlay
+    const isComplete = isActive && training.status === 'completed';
+    this.completeOverlayEl.classList.toggle('hidden', !isComplete);
+    if (isComplete) {
+      const compKey = `${training.id}|${training.totalSec.toFixed(3)}|${training.medal}`;
+      if (compKey !== this.lastCompletedKey) {
+        this.lastCompletedKey = compKey;
+        const medalLabel =
+          training.medal === 'none' ? 'DRILL COMPLETE' : `${this.medalDisplayText(training.medal)} MEDAL`;
+        this.completeMedalBadgeEl.textContent = medalLabel;
+        this.completeMedalBadgeEl.className = `medal-badge ${training.medal}`;
+        this.completePbBadgeEl.classList.toggle('hidden', !training.isNewPersonalBest);
+        this.completeTitleEl.textContent = training.title;
+        this.completeFinalTimeEl.textContent = `${training.totalSec.toFixed(2)}s`;
+        this.completeRawTimeEl.textContent = `${training.elapsedSec.toFixed(2)}s`;
+        this.completePenaltyTimeEl.textContent = `+${training.penaltySec.toFixed(1)}s (${training.penaltyCount})`;
+        this.completeNextBtnEl.classList.toggle('hidden', training.nextScenarioId === null);
+      }
+    } else {
+      this.lastCompletedKey = '';
+    }
+
+    if (this.trainingDrawerOpen) {
+      this.renderTrainingDrawer(training);
     }
   }
 
@@ -296,5 +539,8 @@ export class HudController {
         lbl.textContent = `${mod.angleDeg.toFixed(0)}° · ${mod.speedMps.toFixed(1)}`;
       }
     }
+
+    // 10. Update Driver Training HUD Pill, Drawer & Completion Overlay
+    this.renderTrainingHud(snap.training);
   }
 }

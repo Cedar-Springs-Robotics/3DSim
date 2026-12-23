@@ -159,5 +159,14 @@ namespace FrcSim
             string normalized = string.Equals(mode, "physics", StringComparison.OrdinalIgnoreCase) ? "physics" : "visual";
             m_client.PublishString(Nt4Topics.ControlMode, normalized);
         }
+
+        public void SetFieldRelative(bool fieldRelative)
+        {
+            m_fieldRelative = fieldRelative;
+            if (m_client != null && m_client.IsConnected)
+            {
+                m_client.PublishBool(Nt4Topics.InputFieldRelative, m_fieldRelative);
+            }
+        }
     }
 }

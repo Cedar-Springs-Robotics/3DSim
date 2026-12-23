@@ -1,3 +1,5 @@
+import type { TrainingStateSnapshot } from '../training/trainingManager';
+
 export type SimMode = 'visual' | 'physics';
 
 export type CameraId =
@@ -109,4 +111,5 @@ export interface SimStateSnapshot {
     rotationPreset: CadRotationPreset;
   };
   gamePieces: GamePieceSnapshot[];
+  training: TrainingStateSnapshot;
 }
