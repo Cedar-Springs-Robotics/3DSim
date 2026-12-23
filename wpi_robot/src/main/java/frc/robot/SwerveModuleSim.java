@@ -10,7 +10,7 @@ import edu.wpi.first.math.kinematics.SwerveModuleState;
  * cosine velocity scaling, azimuth steering slew limiting, and drive acceleration limiting.
  */
 public class SwerveModuleSim {
-    private final double m_maxSpeedMetersPerSec;
+    private double m_maxSpeedMetersPerSec;
     private final double m_maxDriveAccelMetersPerSecSq;
     private final double m_maxSteerRateRadPerSec;
 
@@ -91,6 +91,60 @@ public class SwerveModuleSim {
         m_distanceMeters += m_speedMetersPerSec * dt;
 
         return getState();
+    }
+
+    /**
+     * Advances the module simulation with steering strictly locked to {@code lockedAngleRad}
+     * (no 180-degree optimization flip and no zero-speed hold on previous angles).
+     * Used for Arcade and Tank differential drive modes on the MAXSwerve chassis.
+     *
+     * @param targetSpeedMetersPerSec desired signed wheel velocity (m/s)
+     * @param lockedAngleRad fixed target azimuth angle in radians (e.g. 0.0 for straight ahead)
+     * @param dt timestep in seconds
+     * @return actual module state after slew and acceleration dynamics
+     */
+    public SwerveModuleState updateLockedAngle(
+        double targetSpeedMetersPerSec,
+        double lockedAngleRad,
+        double dt
+    ) {
+        if (dt <= 0.0) {
+            return getState();
+        }
+
+        double targetAngleRad = MathUtil.angleModulus(lockedAngleRad);
+        double angleError = MathUtil.angleModulus(targetAngleRad - m_angleRad);
+        double maxSteerStep = m_maxSteerRateRadPerSec * dt;
+        double steerStep = MathUtil.clamp(angleError, -maxSteerStep, maxSteerStep);
+        m_angleRad = MathUtil.angleModulus(m_angleRad + steerStep);
+
+        double clampedTargetSpeed = MathUtil.clamp(
+            targetSpeedMetersPerSec,
+            -m_maxSpeedMetersPerSec,
+            m_maxSpeedMetersPerSec
+        );
+        double speedError = clampedTargetSpeed - m_speedMetersPerSec;
+        double maxSpeedStep = m_maxDriveAccelMetersPerSecSq * dt;
+        double speedStep = MathUtil.clamp(speedError, -maxSpeedStep, maxSpeedStep);
+        m_speedMetersPerSec = MathUtil.clamp(
+            m_speedMetersPerSec + speedStep,
+            -m_maxSpeedMetersPerSec,
+            m_maxSpeedMetersPerSec
+        );
+
+        m_distanceMeters += m_speedMetersPerSec * dt;
+
+        return getState();
+    }
+
+    public void setMaxSpeedMetersPerSec(double maxSpeedMetersPerSec) {
+        if (Double.isFinite(maxSpeedMetersPerSec) && maxSpeedMetersPerSec > 0.0) {
+            m_maxSpeedMetersPerSec = maxSpeedMetersPerSec;
+        }
+    }
+
+    public double getMaxSpeedMetersPerSec() {
+        return m_maxSpeedMetersPerSec;
     }
 
     public SwerveModuleState getState() {

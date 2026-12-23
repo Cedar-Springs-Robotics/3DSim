@@ -1,8 +1,15 @@
 import * as THREE from 'three';
 import {
+  AMP_SCORE_RANGE_M,
+  BLUE_AMP_WPI,
+  BLUE_SPEAKER_WPI,
   DEFAULT_ROBOT_HEADING_DEG,
   DEFAULT_ROBOT_X,
   DEFAULT_ROBOT_Y,
+  DRIVE_MODE_ORDER,
+  INTAKE_RANGE_M,
+  RED_AMP_WPI,
+  RED_SPEAKER_WPI,
 } from '../core/constants';
 import {
   threeToWpi,
@@ -12,21 +19,27 @@ import {
   wrapAngleRad,
 } from '../core/axisConverter';
 import { InputManager } from '../core/inputManager';
+import { LocalMatchEngine, type ScoringTargetId } from '../core/localMatchEngine';
 import { LocalSwerveSim } from '../core/localSwerveSim';
 import { Nt4Client } from '../core/nt4Client';
 import type {
   AllianceColor,
+  AutonId,
   CameraId,
   DriveCommand,
+  DriveMode,
+  MatchStateSnapshot,
   RobotTelemetry,
   SimMode,
   SimStateSnapshot,
+  SpeedProfile,
 } from '../core/types';
 import { PhysicsWorld } from '../physics/physicsWorld';
 import { buildArena, type ArenaAssets } from './arenaBuilder';
 import { CadLoaderController } from './cadLoader';
 import { CameraRigController } from './cameraRig';
 import { buildRobot, type RobotVisualRig } from './robotBuilder';
+import { ScoringVisuals } from './scoringVisuals';
 import type { ScenarioId, ScenarioMetadata } from '../training/scenarios';
 import { TrainingManager, type TrainingStateSnapshot } from '../training/trainingManager';
 import { TrainingVisuals } from '../training/trainingVisuals';
@@ -34,13 +47,19 @@ import { TrainingVisuals } from '../training/trainingVisuals';
 export interface SimEngineCallbacks {
   onHudUpdate?: (snapshot: SimStateSnapshot) => void;
   onToggleTrainingDrawer?: () => void;
+  onToggleMatchPanel?: () => void;
+  onScoreToast?: (message: string) => void;
   onEscape?: () => void;
 }
 
+const NOTE_RESPAWN_SEC = 12.0;
+
 /**
  * Core 3D & Physics Simulation Engine orchestrating:
- * - Three.js WebGLRenderer + Arena + REV MAXSwerve Robot + CAD Loader + 8 Cameras
+ * - Three.js WebGLRenderer + Arena (with 3D Speakers & Amps) + REV MAXSwerve Robot + CAD Loader + 8 Cameras
  * - Rapier3D Physics World (Visual-Only vs Physics-Interaction mode)
+ * - Multi-Drive Modes (Swerve Field/Robot, Arcade, Tank) & 3 Speed Profiles
+ * - 4 Autonomous Routines, Live Match Scoreboard & 3D Parabolic Shot Visuals
  * - Live WPILib NT4 v4.1 WebSocket Client with seamless Local MAXSwerve fallback
  */
 export class SimEngine {
@@ -52,15 +71,18 @@ export class SimEngine {
   public readonly cadLoader: CadLoaderController;
   public readonly nt4: Nt4Client;
   public readonly localSim: LocalSwerveSim;
+  public readonly localMatch: LocalMatchEngine;
   public readonly physics: PhysicsWorld;
   public readonly input: InputManager;
   public readonly training: TrainingManager;
   public readonly trainingVisuals: TrainingVisuals;
+  public readonly scoringVisuals: ScoringVisuals;
 
   private container: HTMLElement;
   private mode: SimMode = 'visual';
   private alliance: AllianceColor = 'blue';
   private latestTelemetry: RobotTelemetry;
+  private latestMatchState: MatchStateSnapshot;
 
   // Rendered robot pose (Three.js world space)
   private renderedX = 0;
@@ -70,6 +92,18 @@ export class SimEngine {
   // Brief NT4 reset grace window so stale in-flight telemetry never triggers phantom gates/penalties
   private ntResetGraceSec = 0;
   private ntResetTargetWpi: { x: number; y: number } | null = null;
+
+  // Brief optimistic overrides so NT4 echo latency never flickers UI or test hooks
+  private pendingDriveMode: { value: DriveMode; untilMs: number } | null = null;
+  private pendingSpeedProfile: { value: SpeedProfile; untilMs: number } | null = null;
+  private pendingAuton: { value: AutonId; untilMs: number } | null = null;
+
+  // Scoring FX & event edge tracking (works identically in NT4 LIVE & LOCAL SIM)
+  private lastObservedEventSeq = 0;
+  private lastObservedSpeakerCount = 0;
+  private lastObservedAmpCount = 0;
+  private lastObservedHasPiece = false;
+  private noteRespawnTimers = new Map<string, number>();
 
   // Loop & timing state
   private rafId: number | null = null;
@@ -99,8 +133,9 @@ export class SimEngine {
     this.renderer.toneMappingExposure = 1.12;
     this.container.appendChild(this.renderer.domElement);
 
-    // Build Arena & Robot
+    // Build Arena, Scoring Visuals & Robot
     this.arena = buildArena(this.scene);
+    this.scoringVisuals = new ScoringVisuals(this.scene, this.arena);
     this.robot = buildRobot();
     this.scene.add(this.robot.root);
 
@@ -113,7 +148,9 @@ export class SimEngine {
 
     // Telemetry & Simulation backends
     this.localSim = new LocalSwerveSim();
+    this.localMatch = new LocalMatchEngine();
     this.latestTelemetry = this.localSim.getTelemetry();
+    this.latestMatchState = this.localMatch.getState();
     this.nt4 = new Nt4Client();
     this.physics = new PhysicsWorld();
     this.training = new TrainingManager();
@@ -131,8 +168,18 @@ export class SimEngine {
       onSelectCamera: (cam) => this.setCamera(cam),
       onToggleMode: () => this.toggleMode(),
       onToggleFieldRelative: () => {
-        this.pushHudNow();
+        this.setDriveMode(this.input.getDriveMode());
       },
+      onCycleDriveMode: () => {
+        this.cycleDriveMode();
+      },
+      onToggleMatchPanel: () => {
+        this.callbacks.onToggleMatchPanel?.();
+      },
+      onIntake: () => this.triggerIntake(),
+      onShootSpeaker: () => this.triggerShootSpeaker(),
+      onScoreAmp: () => this.triggerScoreAmp(),
+      onSmartAction: () => this.triggerSmartAction(),
       onReset: () => {
         if (this.training.getActiveId() !== 'free') {
           this.restartScenario();
@@ -179,6 +226,7 @@ export class SimEngine {
     this.input.detach();
     this.nt4.dispose();
     this.trainingVisuals.clear();
+    this.scoringVisuals.clear();
     this.cameraRig.dispose();
     this.renderer.dispose();
   }
@@ -233,8 +281,320 @@ export class SimEngine {
   }
 
   public setFieldRelative(enabled: boolean): void {
-    this.input.setFieldRelative(enabled);
+    this.setDriveMode(enabled ? 'swerve-field' : 'swerve-robot');
+  }
+
+  public setDriveMode(mode: DriveMode): void {
+    this.input.setDriveMode(mode);
+    this.localSim.setDriveMode(mode);
+    this.localMatch.setDriveMode(mode);
+    this.latestMatchState = { ...this.latestMatchState, driveMode: mode };
+    this.pendingDriveMode = { value: mode, untilMs: performance.now() + 300 };
+    this.nt4.publishDriveMode(mode);
     this.pushHudNow();
+  }
+
+  public cycleDriveMode(): DriveMode {
+    const idx = DRIVE_MODE_ORDER.indexOf(this.input.getDriveMode());
+    const next = DRIVE_MODE_ORDER[(idx + 1) % DRIVE_MODE_ORDER.length];
+    this.setDriveMode(next);
+    return next;
+  }
+
+  public setSpeedProfile(profile: SpeedProfile): void {
+    this.input.setSpeedProfile(profile);
+    this.localSim.setSpeedProfile(profile);
+    this.localMatch.setSpeedProfile(profile);
+    this.latestMatchState = { ...this.latestMatchState, speedProfile: profile };
+    this.pendingSpeedProfile = { value: profile, untilMs: performance.now() + 300 };
+    this.nt4.publishSpeedProfile(profile);
+    this.pushHudNow();
+  }
+
+  public selectAuton(id: AutonId): void {
+    this.localMatch.selectAuton(id);
+    this.latestMatchState = { ...this.latestMatchState, autonSelected: id };
+    this.pendingAuton = { value: id, untilMs: performance.now() + 300 };
+    this.nt4.publishAutonSelected(id);
+    this.pushHudNow();
+  }
+
+  public runAuton(): void {
+    if (this.training.getActiveId() !== 'free') {
+      this.stopScenario();
+    }
+    this.input.clearAllOverrides();
+    this.restoreAllConsumedNotes();
+    this.scoringVisuals.clear();
+
+    const selected = this.localMatch.getState().autonSelected;
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishAutonSelected(selected);
+      this.nt4.publishMatchCommand('start-auton');
+      // Optimistically update phase for immediate UI feedback
+      this.latestMatchState = {
+        ...this.latestMatchState,
+        phase: 'AUTON',
+        autonSelected: selected,
+      };
+    } else {
+      const startPose = this.localMatch.startAuton(false);
+      this.resetRobotPoseOnly(startPose.x, startPose.y, startPose.headingDeg);
+      this.latestMatchState = this.localMatch.getState();
+      this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+      this.syncObservedCounters(this.latestMatchState);
+    }
+    this.pushHudNow();
+  }
+
+  public startMatch(): void {
+    if (this.training.getActiveId() !== 'free') {
+      this.stopScenario();
+    }
+    this.input.clearAllOverrides();
+    this.restoreAllConsumedNotes();
+    this.scoringVisuals.clear();
+
+    const selected = this.localMatch.getState().autonSelected;
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishAutonSelected(selected);
+      this.nt4.publishMatchCommand('start-match');
+      this.latestMatchState = {
+        ...this.latestMatchState,
+        phase: 'AUTON',
+        autonSelected: selected,
+      };
+    } else {
+      const startPose = this.localMatch.startMatch();
+      this.resetRobotPoseOnly(startPose.x, startPose.y, startPose.headingDeg);
+      this.latestMatchState = this.localMatch.getState();
+      this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+      this.syncObservedCounters(this.latestMatchState);
+    }
+    this.pushHudNow();
+  }
+
+  public startTeleop(): void {
+    if (this.training.getActiveId() !== 'free') {
+      this.stopScenario();
+    }
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishMatchCommand('start-teleop');
+      this.latestMatchState = {
+        ...this.latestMatchState,
+        phase: 'TELEOP',
+      };
+    } else {
+      this.localMatch.startTeleop();
+      this.latestMatchState = this.localMatch.getState();
+    }
+    this.pushHudNow();
+  }
+
+  public resetMatch(): void {
+    this.input.clearAllOverrides();
+    this.scoringVisuals.clear();
+    this.restoreAllConsumedNotes();
+    this.localMatch.resetMatch();
+
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishMatchCommand('reset');
+      this.latestMatchState = this.localMatch.getState();
+    } else {
+      this.resetRobotPoseOnly(DEFAULT_ROBOT_X, DEFAULT_ROBOT_Y, DEFAULT_ROBOT_HEADING_DEG);
+      this.latestMatchState = this.localMatch.getState();
+    }
+    this.robot.setCarryingNote(false);
+    this.syncObservedCounters(this.latestMatchState);
+    this.pushHudNow();
+  }
+
+  public preloadNote(): void {
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishScoringCommand('preload');
+      this.latestMatchState = { ...this.latestMatchState, hasGamePiece: true };
+      this.robot.setCarryingNote(true);
+    } else {
+      this.localMatch.preload();
+      this.latestMatchState = this.localMatch.getState();
+      this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+      this.callbacks.onScoreToast?.('NOTE PRELOADED');
+    }
+    this.pushHudNow();
+  }
+
+  private getActiveWpiPose(): { x: number; y: number; headingDeg: number } {
+    if (this.mode === 'physics') {
+      const p = threeToWpi(this.renderedX, 0, this.renderedZ);
+      return {
+        x: p.x,
+        y: p.y,
+        headingDeg: threeYawRadToWpiHeadingDeg(this.renderedYawRad),
+      };
+    }
+    return {
+      x: this.latestTelemetry.x,
+      y: this.latestTelemetry.y,
+      headingDeg: this.latestTelemetry.headingDeg,
+    };
+  }
+
+  private findNearestFieldNote(
+    robotX: number,
+    robotY: number,
+    maxDistM: number,
+  ): string | null {
+    if (!this.physics.isReady()) return null;
+    let bestId: string | null = null;
+    let bestDist = maxDistM;
+    for (const p of this.physics.getGamePieceSnapshots()) {
+      if (p.kind !== 'note') continue;
+      if (!this.physics.isGamePieceActive(p.id)) continue;
+      const d = Math.hypot(p.wpiPosition.x - robotX, p.wpiPosition.y - robotY);
+      if (d <= bestDist) {
+        bestDist = d;
+        bestId = p.id;
+      }
+    }
+    return bestId;
+  }
+
+  private consumeFieldNote(id: string): void {
+    this.physics.hideGamePiece(id);
+    const mesh = this.arena.gamePieceMeshes.get(id);
+    if (mesh) mesh.visible = false;
+    this.noteRespawnTimers.set(id, NOTE_RESPAWN_SEC);
+  }
+
+  private restoreAllConsumedNotes(): void {
+    this.noteRespawnTimers.clear();
+    this.physics.resetGamePieces();
+    const showDefault = this.training.getActiveId() === 'free';
+    for (const mesh of this.arena.gamePieceMeshes.values()) {
+      mesh.visible = showDefault;
+    }
+    if (showDefault) {
+      this.syncGamePieceMeshes();
+    }
+  }
+
+  public triggerIntake(): boolean {
+    if (this.latestMatchState.hasGamePiece) {
+      return false;
+    }
+    const pose = this.getActiveWpiPose();
+    const nearestId = this.findNearestFieldNote(pose.x, pose.y, INTAKE_RANGE_M);
+    const found = nearestId !== null;
+
+    if (nearestId) {
+      this.consumeFieldNote(nearestId);
+    }
+
+    if (this.nt4.hasLiveTelemetry()) {
+      if (found) {
+        this.nt4.publishScoringCommand('intake');
+        this.latestMatchState = { ...this.latestMatchState, hasGamePiece: true };
+        this.robot.setCarryingNote(true);
+      } else {
+        this.callbacks.onScoreToast?.('NO NOTE WITHIN 1.2m');
+      }
+      this.pushHudNow();
+      return found;
+    }
+
+    const res = this.localMatch.intake(found);
+    this.latestMatchState = this.localMatch.getState();
+    this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+    if (res.event) {
+      this.callbacks.onScoreToast?.(res.event);
+      this.lastObservedEventSeq = this.latestMatchState.lastEventSeq;
+    }
+    this.pushHudNow();
+    return res.success;
+  }
+
+  public triggerShootSpeaker(): boolean {
+    const pose = this.getActiveWpiPose();
+
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishScoringCommand('shoot-speaker');
+      this.pushHudNow();
+      return true;
+    }
+
+    const res = this.localMatch.shootSpeaker(pose.x, pose.y);
+    this.latestMatchState = this.localMatch.getState();
+    this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+    if (res.success && res.target) {
+      this.scoringVisuals.launchShot(this.robot.getNoteLaunchWorldPos(), res.target);
+    }
+    if (res.event) {
+      this.callbacks.onScoreToast?.(res.event);
+      this.lastObservedEventSeq = this.latestMatchState.lastEventSeq;
+    }
+    this.syncObservedCounters(this.latestMatchState);
+    this.pushHudNow();
+    return res.success;
+  }
+
+  public triggerScoreAmp(): boolean {
+    const pose = this.getActiveWpiPose();
+
+    if (this.nt4.hasLiveTelemetry()) {
+      this.nt4.publishScoringCommand('score-amp');
+      this.pushHudNow();
+      return true;
+    }
+
+    const res = this.localMatch.scoreAmp(pose.x, pose.y);
+    this.latestMatchState = this.localMatch.getState();
+    this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+    if (res.success && res.target) {
+      this.scoringVisuals.launchShot(this.robot.getNoteLaunchWorldPos(), res.target);
+    }
+    if (res.event) {
+      this.callbacks.onScoreToast?.(res.event);
+      this.lastObservedEventSeq = this.latestMatchState.lastEventSeq;
+    }
+    this.syncObservedCounters(this.latestMatchState);
+    this.pushHudNow();
+    return res.success;
+  }
+
+  public triggerSmartAction(): boolean {
+    if (!this.latestMatchState.hasGamePiece) {
+      return this.triggerIntake();
+    }
+    const pose = this.getActiveWpiPose();
+    const distBlueAmp = Math.hypot(pose.x - BLUE_AMP_WPI.x, pose.y - BLUE_AMP_WPI.y);
+    const distRedAmp = Math.hypot(pose.x - RED_AMP_WPI.x, pose.y - RED_AMP_WPI.y);
+    if (Math.min(distBlueAmp, distRedAmp) <= AMP_SCORE_RANGE_M) {
+      return this.triggerScoreAmp();
+    }
+    return this.triggerShootSpeaker();
+  }
+
+  public getMatchState(): MatchStateSnapshot {
+    return this.latestMatchState;
+  }
+
+  private syncObservedCounters(state: MatchStateSnapshot): void {
+    this.lastObservedSpeakerCount = state.speakerCount;
+    this.lastObservedAmpCount = state.ampCount;
+    this.lastObservedHasPiece = state.hasGamePiece;
+    this.lastObservedEventSeq = state.lastEventSeq;
+  }
+
+  private pickSpeakerTarget(robotX: number, robotY: number): ScoringTargetId {
+    const dBlue = Math.hypot(robotX - BLUE_SPEAKER_WPI.x, robotY - BLUE_SPEAKER_WPI.y);
+    const dRed = Math.hypot(robotX - RED_SPEAKER_WPI.x, robotY - RED_SPEAKER_WPI.y);
+    return dBlue <= dRed ? 'blue-speaker' : 'red-speaker';
+  }
+
+  private pickAmpTarget(robotX: number, robotY: number): ScoringTargetId {
+    const dBlue = Math.hypot(robotX - BLUE_AMP_WPI.x, robotY - BLUE_AMP_WPI.y);
+    const dRed = Math.hypot(robotX - RED_AMP_WPI.x, robotY - RED_AMP_WPI.y);
+    return dBlue <= dRed ? 'blue-amp' : 'red-amp';
   }
 
   public listScenarios(): ScenarioMetadata[] {
@@ -287,7 +647,7 @@ export class SimEngine {
     // Configure recommended mode, field-relative setting, and camera POV
     this.setMode(def.recommendedMode);
     if (def.forceFieldRelative !== undefined) {
-      this.input.setFieldRelative(def.forceFieldRelative);
+      this.setFieldRelative(def.forceFieldRelative);
     }
     this.cameraRig.setCamera(def.recommendedCamera);
 
@@ -323,6 +683,7 @@ export class SimEngine {
   }
 
   private setDefaultGamePiecesVisible(visible: boolean): void {
+    this.noteRespawnTimers.clear();
     this.physics.setDefaultPiecesActive(visible);
     for (const mesh of this.arena.gamePieceMeshes.values()) {
       mesh.visible = visible;
@@ -351,9 +712,17 @@ export class SimEngine {
     wpiY = DEFAULT_ROBOT_Y,
     headingDeg = DEFAULT_ROBOT_HEADING_DEG,
   ): void {
+    this.noteRespawnTimers.clear();
+    this.scoringVisuals.clear();
     this.resetRobotPoseOnly(wpiX, wpiY, headingDeg);
     this.physics.resetGamePieces();
-    this.syncGamePieceMeshes();
+    const showDefault = this.training.getActiveId() === 'free';
+    for (const mesh of this.arena.gamePieceMeshes.values()) {
+      mesh.visible = showDefault;
+    }
+    if (showDefault) {
+      this.syncGamePieceMeshes();
+    }
     this.pushHudNow();
   }
 
@@ -364,9 +733,13 @@ export class SimEngine {
 
   private syncGamePieceMeshes(): void {
     if (!this.physics.isReady()) return;
+    const isFree = this.training.getActiveId() === 'free';
     for (const tf of this.physics.getGamePieceTransforms()) {
       const mesh = this.arena.gamePieceMeshes.get(tf.id);
       if (!mesh) continue;
+      const active = isFree && this.physics.isGamePieceActive(tf.id);
+      mesh.visible = active;
+      if (!active) continue;
       mesh.position.set(tf.position.x, tf.position.y, tf.position.z);
       mesh.quaternion.set(tf.quaternion.x, tf.quaternion.y, tf.quaternion.z, tf.quaternion.w);
     }
@@ -404,6 +777,7 @@ export class SimEngine {
       cad: this.cadLoader.getStatus(),
       gamePieces: scenarioPieces.length > 0 ? scenarioPieces : defaultPieces,
       training: this.training.getState(),
+      match: this.latestMatchState,
     };
   }
 
@@ -435,8 +809,10 @@ export class SimEngine {
       this.lastNtPublishMs = nowMs;
     }
 
-    // 3. Fuse telemetry: NT4 LIVE when backend is streaming, otherwise smooth LOCAL SIM fallback
-    if (this.nt4.hasLiveTelemetry()) {
+    // 3. Fuse telemetry & match state: NT4 LIVE when backend streams, otherwise LOCAL SIM
+    const isLive = this.nt4.hasLiveTelemetry();
+
+    if (isLive) {
       const liveTel = this.nt4.readTelemetry(this.latestTelemetry);
       if (this.ntResetGraceSec > 0 && this.ntResetTargetWpi) {
         const distToReset = Math.hypot(
@@ -455,10 +831,119 @@ export class SimEngine {
         this.latestTelemetry = liveTel;
         this.localSim.syncFromTelemetry(this.latestTelemetry);
       }
+
+      // Sync authoritative Match & Scoring state from NT4
+      const ntMatch = this.nt4.readMatchState(this.latestMatchState);
+
+      if (this.pendingDriveMode) {
+        if (ntMatch.driveMode === this.pendingDriveMode.value || nowMs >= this.pendingDriveMode.untilMs) {
+          this.pendingDriveMode = null;
+        } else {
+          ntMatch.driveMode = this.pendingDriveMode.value;
+        }
+      }
+      if (this.pendingSpeedProfile) {
+        if (
+          ntMatch.speedProfile === this.pendingSpeedProfile.value ||
+          nowMs >= this.pendingSpeedProfile.untilMs
+        ) {
+          this.pendingSpeedProfile = null;
+        } else {
+          ntMatch.speedProfile = this.pendingSpeedProfile.value;
+        }
+      }
+      if (this.pendingAuton) {
+        if (ntMatch.autonSelected === this.pendingAuton.value || nowMs >= this.pendingAuton.untilMs) {
+          this.pendingAuton = null;
+        } else {
+          ntMatch.autonSelected = this.pendingAuton.value;
+        }
+      }
+
+      // Keep local input/sim drive mode & profile mirrored to NT4 when changed remotely
+      if (!this.pendingDriveMode && ntMatch.driveMode !== this.input.getDriveMode()) {
+        this.input.setDriveMode(ntMatch.driveMode);
+        this.localSim.setDriveMode(ntMatch.driveMode);
+        this.localMatch.setDriveMode(ntMatch.driveMode);
+      }
+      if (!this.pendingSpeedProfile && ntMatch.speedProfile !== this.input.getSpeedProfile()) {
+        this.input.setSpeedProfile(ntMatch.speedProfile);
+        this.localSim.setSpeedProfile(ntMatch.speedProfile);
+        this.localMatch.setSpeedProfile(ntMatch.speedProfile);
+      }
+
+      // Trigger 3D shot arc & flash whenever live Speaker or Amp count increments!
+      if (ntMatch.speakerCount > this.lastObservedSpeakerCount) {
+        const target = this.pickSpeakerTarget(this.latestTelemetry.x, this.latestTelemetry.y);
+        this.scoringVisuals.launchShot(this.robot.getNoteLaunchWorldPos(), target);
+      }
+      if (ntMatch.ampCount > this.lastObservedAmpCount) {
+        const target = this.pickAmpTarget(this.latestTelemetry.x, this.latestTelemetry.y);
+        this.scoringVisuals.launchShot(this.robot.getNoteLaunchWorldPos(), target);
+      }
+      if (!this.lastObservedHasPiece && ntMatch.hasGamePiece && ntMatch.phase === 'AUTON') {
+        const nearNote = this.findNearestFieldNote(
+          this.latestTelemetry.x,
+          this.latestTelemetry.y,
+          1.5,
+        );
+        if (nearNote) this.consumeFieldNote(nearNote);
+      }
+      if (ntMatch.lastEventSeq !== this.lastObservedEventSeq && ntMatch.lastEvent) {
+        this.callbacks.onScoreToast?.(ntMatch.lastEvent);
+      }
+
+      this.latestMatchState = ntMatch;
+      this.syncObservedCounters(ntMatch);
     } else {
       this.ntResetGraceSec = 0;
       this.ntResetTargetWpi = null;
-      this.latestTelemetry = this.localSim.step(driveCmd, dtSec);
+
+      // Step Local Match & Auton Engine
+      const matchStep = this.localMatch.step(
+        dtSec,
+        this.latestTelemetry.x,
+        this.latestTelemetry.y,
+        this.latestTelemetry.headingDeg,
+      );
+      const effectiveCmd = matchStep.autonDriveCmd ?? driveCmd;
+      this.latestTelemetry = this.localSim.step(effectiveCmd, dtSec);
+      this.latestMatchState = matchStep.state;
+
+      if (matchStep.shotTarget) {
+        this.scoringVisuals.launchShot(this.robot.getNoteLaunchWorldPos(), matchStep.shotTarget);
+      }
+      if (matchStep.intakedInAuton) {
+        const nearNote = this.findNearestFieldNote(
+          this.latestTelemetry.x,
+          this.latestTelemetry.y,
+          1.5,
+        );
+        if (nearNote) this.consumeFieldNote(nearNote);
+      }
+      if (
+        this.latestMatchState.lastEventSeq !== this.lastObservedEventSeq &&
+        this.latestMatchState.lastEvent
+      ) {
+        this.callbacks.onScoreToast?.(this.latestMatchState.lastEvent);
+      }
+      this.syncObservedCounters(this.latestMatchState);
+    }
+
+    // Keep carried orange Note visual on robot synced to `hasGamePiece`
+    this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
+
+    // Tick consumed field Note respawn timers (outside AUTON so Auton field stays clean)
+    if (this.latestMatchState.phase !== 'AUTON' && this.noteRespawnTimers.size > 0) {
+      for (const [id, remaining] of this.noteRespawnTimers.entries()) {
+        const next = remaining - dtSec;
+        if (next <= 0) {
+          this.noteRespawnTimers.delete(id);
+          this.physics.restoreGamePiece(id);
+        } else {
+          this.noteRespawnTimers.set(id, next);
+        }
+      }
     }
 
     // 4. Convert WPILib pose -> Three.js target pose
@@ -475,12 +960,10 @@ export class SimEngine {
     const physPose = this.physics.step(dtSec, targetPos.x, targetPos.z, targetYawRad);
 
     if (this.mode === 'physics') {
-      // Robot visual tracks the real collision-resolved Rapier3D body
       this.renderedX = physPose.x;
       this.renderedZ = physPose.z;
       this.renderedYawRad = physPose.yawRad;
     } else {
-      // Visual-Only mode: smooth kinematic interpolation directly to WPILib target pose (passes through pieces & walls)
       const jump = Math.hypot(targetPos.x - this.renderedX, targetPos.z - this.renderedZ);
       if (jump > 1.5) {
         this.renderedX = targetPos.x;
@@ -499,6 +982,9 @@ export class SimEngine {
 
     // 6. Animate all 4 REV MAXSwerve modules (steer angle + rolling wheel spin)
     this.robot.updateModules(this.latestTelemetry.modules, dtSec);
+
+    // 6b. Animate 3D parabolic Note shot arcs & Speaker/Amp hit flashes
+    this.scoringVisuals.update(dtSec);
 
     // 7. Sync dynamic game piece meshes from Rapier3D
     this.syncGamePieceMeshes();

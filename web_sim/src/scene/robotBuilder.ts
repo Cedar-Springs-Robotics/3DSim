@@ -30,6 +30,9 @@ export interface RobotVisualRig {
   robotCameraLookTarget: THREE.Object3D;
   setAllianceColor: (alliance: AllianceColor) => void;
   updateModules: (modules: readonly ModuleTelemetry[], dtSec: number) => void;
+  setCarryingNote: (carrying: boolean) => void;
+  isCarryingNote: () => boolean;
+  getNoteLaunchWorldPos: (out?: THREE.Vector3) => THREE.Vector3;
 }
 
 /**
@@ -442,7 +445,62 @@ export function buildRobot(): RobotVisualRig {
     };
   });
 
-  // 6. Robot-Mounted First-Person POV camera anchor & forward look target
+  // 6. Intake / Shooter Indexer Cradle + Toggleable Carried Orange Note Ring
+  const cradleGroup = new THREE.Group();
+  cradleGroup.name = 'Robot_Intake_Cradle';
+  cradleGroup.position.set(0.06, 0.34, 0);
+  cradleGroup.rotation.z = -0.34;
+  defaultChassisGroup.add(cradleGroup);
+
+  for (const zSide of [-0.185, 0.185]) {
+    const shooterRail = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.024, 0.024), darkAnodizedMat);
+    shooterRail.position.set(0, -0.025, zSide);
+    shooterRail.castShadow = true;
+    cradleGroup.add(shooterRail);
+  }
+  const intakeRoller = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.022, 0.022, 0.38, 14),
+    accentOrangeMat,
+  );
+  intakeRoller.rotation.x = Math.PI / 2;
+  intakeRoller.position.set(0.18, 0.01, 0);
+  cradleGroup.add(intakeRoller);
+
+  // Carried orange FRC Note (mounted directly on root so it stays visible even with custom CAD!)
+  const carriedNoteGroup = new THREE.Group();
+  carriedNoteGroup.name = 'Robot_Carried_Note';
+  carriedNoteGroup.position.set(0.06, 0.38, 0);
+  carriedNoteGroup.rotation.z = -0.34;
+  carriedNoteGroup.visible = false;
+
+  const carriedNoteMat = new THREE.MeshStandardMaterial({
+    color: '#ff6219',
+    emissive: '#ea580c',
+    emissiveIntensity: 0.72,
+    roughness: 0.42,
+    metalness: 0.06,
+  });
+  const carriedNoteMesh = new THREE.Mesh(
+    new THREE.TorusGeometry(0.145, 0.034, 16, 32),
+    carriedNoteMat,
+  );
+  carriedNoteMesh.rotation.x = Math.PI / 2;
+  carriedNoteMesh.castShadow = true;
+  carriedNoteGroup.add(carriedNoteMesh);
+  root.add(carriedNoteGroup);
+
+  let carryingNote = false;
+  const setCarryingNote = (carrying: boolean): void => {
+    carryingNote = carrying;
+    carriedNoteGroup.visible = carrying;
+  };
+  const isCarryingNote = (): boolean => carryingNote;
+  const getNoteLaunchWorldPos = (out = new THREE.Vector3()): THREE.Vector3 => {
+    carriedNoteGroup.updateWorldMatrix(true, false);
+    return carriedNoteGroup.getWorldPosition(out);
+  };
+
+  // 7. Robot-Mounted First-Person POV camera anchor & forward look target
   const robotCameraAnchor = new THREE.Object3D();
   robotCameraAnchor.name = 'Robot_POV_Camera_Anchor';
   robotCameraAnchor.position.set(0.08, 0.67, 0);
@@ -478,5 +536,8 @@ export function buildRobot(): RobotVisualRig {
     robotCameraLookTarget,
     setAllianceColor,
     updateModules,
+    setCarryingNote,
+    isCarryingNote,
+    getNoteLaunchWorldPos,
   };
 }

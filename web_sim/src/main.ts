@@ -1,11 +1,15 @@
 import './styles.css';
 import type {
   AllianceColor,
+  AutonId,
   CadRotationPreset,
   CadScalePreset,
   CameraId,
+  DriveMode,
+  MatchStateSnapshot,
   SimMode,
   SimStateSnapshot,
+  SpeedProfile,
 } from './core/types';
 import { SimEngine } from './scene/simEngine';
 import type { ScenarioMetadata } from './training/scenarios';
@@ -35,6 +39,22 @@ export interface FrcSimTestHook {
   stopScenario: () => void;
   getScenarioState: () => TrainingStateSnapshot;
   setTrainingDrawerOpen: (open: boolean) => void;
+  // Multi-Drive, Autonomous & Match Scoring hooks
+  setDriveMode: (mode: DriveMode) => void;
+  setSpeedProfile: (profile: SpeedProfile) => void;
+  setTankInput: (left: number | null, right?: number) => void;
+  setArcadeInput: (throttle: number | null, turn?: number) => void;
+  selectAuton: (id: AutonId) => void;
+  runAuton: () => void;
+  startMatch: () => void;
+  startTeleop: () => void;
+  resetMatch: () => void;
+  triggerIntake: () => boolean;
+  triggerShootSpeaker: () => boolean;
+  triggerScoreAmp: () => boolean;
+  preloadNote: () => void;
+  getMatchState: () => MatchStateSnapshot;
+  setMatchPanelOpen: (open: boolean) => void;
 }
 
 declare global {
@@ -65,6 +85,8 @@ async function bootstrap(): Promise<void> {
   const engine = new SimEngine(viewport, {
     onHudUpdate: (snap) => hud?.render(snap),
     onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
+    onToggleMatchPanel: () => hud?.toggleMatchPanel(),
+    onScoreToast: (msg) => hud?.showScoreToast(msg),
     onEscape: () => hud?.handleEscape(),
   });
   hud = new HudController(engine);
@@ -73,7 +95,7 @@ async function bootstrap(): Promise<void> {
   window.__FRC_SIM__ = {
     getState: () => engine.getSnapshot(),
     setDriveInput: (vx, vy = 0, omega = 0) => engine.input.setProgrammaticDrive(vx, vy, omega),
-    clearDriveInput: () => engine.input.setProgrammaticDrive(null),
+    clearDriveInput: () => engine.input.clearAllOverrides(),
     setCamera: (cam) => {
       const resolved = CAMERA_ALIASES[cam] ?? (cam as CameraId);
       engine.setCamera(resolved);
@@ -98,6 +120,22 @@ async function bootstrap(): Promise<void> {
     stopScenario: () => engine.stopScenario(),
     getScenarioState: () => engine.getScenarioState(),
     setTrainingDrawerOpen: (open) => hud?.setTrainingDrawerOpen(open),
+    // Multi-Drive, Autonomous & Match Scoring
+    setDriveMode: (mode) => engine.setDriveMode(mode),
+    setSpeedProfile: (profile) => engine.setSpeedProfile(profile),
+    setTankInput: (left, right = 0) => engine.input.setProgrammaticTank(left, right),
+    setArcadeInput: (throttle, turn = 0) => engine.input.setProgrammaticArcade(throttle, turn),
+    selectAuton: (id) => engine.selectAuton(id),
+    runAuton: () => engine.runAuton(),
+    startMatch: () => engine.startMatch(),
+    startTeleop: () => engine.startTeleop(),
+    resetMatch: () => engine.resetMatch(),
+    triggerIntake: () => engine.triggerIntake(),
+    triggerShootSpeaker: () => engine.triggerShootSpeaker(),
+    triggerScoreAmp: () => engine.triggerScoreAmp(),
+    preloadNote: () => engine.preloadNote(),
+    getMatchState: () => engine.getMatchState(),
+    setMatchPanelOpen: (open) => hud?.setMatchPanelOpen(open),
   };
 
   await engine.start();

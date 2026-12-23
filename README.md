@@ -2,9 +2,9 @@
 
 A cross-platform first-person FRC simulator built around a single authoritative **WPILib Java MAXSwerve simulation** streaming live 50 Hz telemetry over **NetworkTables 4 (NT4 v4.1 WebSocket)** to two 3D visualizers:
 
-1. **`wpi_robot/` (Java / WPILib)** — Authoritative REV MAXSwerve kinematics, module optimization, field/robot-relative driving, pose odometry, and real WPILib NT4/NT3 server (`5810` / `1735`) with zero NI Driver Station required.
-2. **`web_sim/` (Browser — Three.js + Rapier3D)** — Instant-launch 3D arena with all 6 alliance-station POVs, robot-mounted camera, live `.glb`/`.gltf` CAD import from Fusion 360 or Onshape, and a toggle between **Visual-Only** and **Physics-Interaction** (5 kg game pieces + field walls).
-3. **`unity_sim/` (Unity 2022.3 LTS — Pure C# NT4)** — Cross-platform Unity project (macOS Apple Silicon, Windows, Linux) using a pure-C# `ClientWebSocket` NT4 v4.1 client (no Windows-only `ntcore.dll`) with automated `.NET` unit & loopback integration tests.
+1. **`wpi_robot/` (Java / WPILib)** — Authoritative REV MAXSwerve kinematics, **4 drive modes** (Field/Robot Swerve, Arcade, Tank) + **3 speed profiles**, **4 built-in 50 Hz autonomous routines**, live FRC match & Speaker/Amp scoring engine, and real WPILib NT4/NT3 server (`5810` / `1735`) with zero NI Driver Station required.
+2. **`web_sim/` (Browser — Three.js + Rapier3D)** — Instant-launch 3D arena with all 6 alliance-station POVs, robot-mounted camera, 3D Blue/Red Speakers & Amps with parabolic Note shot arcs, live Match Scoreboard & Auton controls, 6 driver training drills, live `.glb`/`.gltf` CAD import, and **Visual-Only** vs **Physics-Interaction** modes.
+3. **`unity_sim/` (Unity 2022.3 LTS — Pure C# NT4)** — Cross-platform Unity project (macOS Apple Silicon, Windows, Linux) using a pure-C# `ClientWebSocket` NT4 v4.1 client (no Windows-only `ntcore.dll`) with matching Multi-Drive, Auton, Scoring & Training cores plus automated `.NET` unit & loopback integration tests.
 
 ---
 
@@ -64,9 +64,12 @@ Runs `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + V
 
 | Key / Input | Action |
 |-------------|--------|
-| `W` / `A` / `S` / `D` or Arrow Keys | Drive forward/back & strafe left/right (also supports Web Gamepad & WPILib Xbox controller) |
-| `Q` / `E` | Rotate counter-clockwise (CCW) / clockwise (CW) |
-| Hold `Shift` | **Precision Mode** (`35%` speed scale for tight bumper docking & alignment) |
+| `W` / `A` / `S` / `D` or Arrow Keys | **Swerve:** translate/strafe · **Arcade:** `W`/`S` throttle + `A`/`D` or `←`/`→` turn · **Tank:** `W`/`S` Left Track + `↑`/`↓` (or `I`/`K`) Right Track (also supports Web Gamepad & WPILib `XboxController(0)`) |
+| `Q` / `E` | Rotate counter-clockwise (CCW) / clockwise (CW) in Swerve modes |
+| Hold `Shift` | **Precision Mode** (`35%` speed scale for tight bumper docking & scoring alignment) |
+| `G` (or HUD selector) | Cycle **Drive Mode** (`Swerve Field` → `Swerve Robot` → `Arcade` → `Tank`) |
+| `M` (or HUD button) | Open / close **Match & Auton** panel (Drive Mode, Speed Profile, 4 Autons, Live Scoreboard) |
+| `Z` / `X` / `C` / `Space` | **Game Pieces:** `Z` Intake nearest Note · `X` Shoot Speaker · `C` Score Amp · `Space` Smart Action (Intake / Amp / Speaker) |
 | `T` (or HUD button) | Open / close **Training Drills** menu (`web_sim`) or cycle drills (`unity_sim`) |
 | `Enter` | **Restart** the active training drill immediately |
 | `Esc` | **Exit** active training drill and return to Free Practice |
@@ -78,6 +81,49 @@ Runs `wpi_robot` Gradle build & JUnit 5 tests, `web_sim` TypeScript + Vitest + V
 | `F` (or HUD button) | Toggle **Field-Relative** vs **Robot-Relative** driving |
 | `Backspace` (or HUD button) | Reset robot pose `(2.0, 4.115, 0°)` and scatterable field game pieces |
 | Drag & drop `.glb` / `.gltf` | Import custom Fusion 360 or Onshape robot CAD (try [`docs/assets/sample-maxswerve-cad.glb`](./docs/assets/sample-maxswerve-cad.glb)) |
+
+---
+
+## Drive Modes & Configurations
+
+Switch drivetrain configurations on the fly (`G` or **Match & Auton (`M`)** panel) on the same authoritative **50 Hz REV MAXSwerve 4-module base**:
+
+| Drive Mode | NT4 ID | How It Drives | Keyboard / Gamepad |
+|------------|--------|---------------|--------------------|
+| **Full Swerve (Field-Rel)** | `swerve-field` | Holonomic field-oriented translation + yaw | `WASD` + `Q`/`E` · L-Stick + R-Stick X |
+| **Full Swerve (Robot-Rel)** | `swerve-robot` | Holonomic robot-centric translation + yaw | `WASD` + `Q`/`E` · L-Stick + R-Stick X |
+| **Arcade Drive on Swerve** | `arcade` | All 4 modules lock at **`0°`**; differential left/right wheel speeds (`throttle`, `turn`, squared shaping) | `W`/`S` + `A`/`D` (or `←`/`→`) · L-Stick Y + R-Stick X |
+| **Tank Drive on Swerve** | `tank` | All 4 modules lock at **`0°`**; independent Left (`FL+BL`) & Right (`FR+BR`) tracks | `W`/`S` + `↑`/`↓` (or `I`/`K`) · L-Stick Y + R-Stick Y |
+
+- **3 Speed Profiles:** **Rookie** (`2.5 m/s`, `3.0 rad/s`), **Standard** (`4.8 m/s`, `5.5 rad/s`), and **Turbo** (`5.5 m/s`, `6.8 rad/s`).
+
+---
+
+## Autonomous Routines & Match Scoring
+
+Run full **`15 s` Autonomous → `120 s` Teleop → Finished** FRC matches (or standalone 15 s Auton / Teleop practice) from the **Match & Auton (`M`)** panel—driven at 50 Hz by WPILib Java (`wpi_robot`) with live 3D Blue/Red Speakers, Amps, carried Note visuals, and parabolic shot arcs!
+
+| Auton Routine | NT4 ID | Summary | Expected Score |
+|---------------|--------|---------|----------------|
+| **Leave Starting Zone** | `mobility` | Drives across Blue Auto Line (`wx ≥ 3.3 m`) | **`2 pts`** (`+2 Leave`) |
+| **1-Piece Score & Leave** | `one-piece-score` | Shoots preload into Blue Speaker (`+5`), crosses Auto Line (`+2`) | **`7 pts`** |
+| **2-Piece Center Auto** | `two-piece-center` | Scores preload (`+5`), intakes Center Wing Note, scores 2nd Speaker (`+5`), leaves (`+2`) | **`12 pts`** |
+| **Amp-Side 2-Piece Auto** | `amp-side-auto` | Scores preload in Blue Amp (`+2`), intakes North Note, shoots Speaker (`+5`), leaves (`+2`) | **`9 pts`** |
+
+- **Match Scoring Rules:** **Leave Bonus** `+2` (`AUTON`, `wx ≥ 3.3 m`) · **Speaker** `+5` (`AUTON`) / `+2` (`TELEOP`) within `4.2 m` (`X`) · **Amp** `+2` (`AUTON`) / `+1` (`TELEOP`) within `2.0 m` (`C`) · **Intake** nearest Note within `1.2 m` (`Z`, or **`Space`** Smart Action).
+- See **[`docs/AUTON_AND_SCORING.md`](./docs/AUTON_AND_SCORING.md)** for full drive-mode mappings, step-by-step autonomous trajectories, how students can add custom Java Auto routines in `wpi_robot`, and the complete extended NT4 contract.
+
+### Multi-Drive, Auton & Match Scoring Demo & Verified Screenshots
+
+- **Live Multi-Drive (Tank ↔ Swerve), 2-Piece Center Auton & Speaker/Amp Scoring Showcase:**
+  - Animated Preview: ![Multi-Drive, Auton and Match Scoring Demo](./docs/media/demo-auton-and-scoring.gif)
+  - Full H.264 MP4 Video: [`docs/media/demo-auton-and-scoring.mp4`](./docs/media/demo-auton-and-scoring.mp4)
+
+| Feature | Screenshot |
+|---------|------------|
+| **Tank / Arcade Drive on MAXSwerve (`0°`-Locked Differential Wheels)** | ![Drive Modes Tank and Arcade](./docs/media/11-drive-modes-tank-arcade.png) |
+| **2-Piece Center Auto (Live WPILib 15s Auton & Scoring)** | ![2-Piece Center Auton Scoring](./docs/media/12-auton-two-piece-scoring.png) |
+| **3D Blue Speaker, Amp Pocket & Live Match Scoreboard** | ![Speaker Amp Match Scoreboard](./docs/media/13-speaker-amp-match-score.png) |
 
 ---
 
@@ -173,6 +219,8 @@ See the complete **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** for fu
 | `/sim/control/resetX`, `resetY`, `resetHeading` | `double` | Target pose for reset (default `2.0, 4.115, 0.0`) |
 | `/sim/control/mode` | `string` | Requested sim mode (`"visual"` or `"physics"`) |
 
+> **Extended Multi-Drive, Autonomous & Match Scoring Topics:** `/sim/robot/{driveMode,speedProfile}`, `/sim/control/{driveMode,speedProfile}`, `/sim/input/{leftTrack,rightTrack,throttle,turn}`, `/sim/auton/selected`, `/sim/match/{phase,timeRemaining,autonSelected,autonStep,command,commandSeq}`, and `/sim/scoring/{hasGamePiece,totalScore,autoScore,teleopScore,speakerCount,ampCount,leaveBonus,lastEvent,lastEventSeq,command,commandSeq}` are documented in full in **[`docs/AUTON_AND_SCORING.md`](./docs/AUTON_AND_SCORING.md#4-extended-networktables-4-nt4-contract)**.
+
 ---
 
 ## Docker Compose Deployment
@@ -202,6 +250,7 @@ docker compose up --build
 
 ## Documentation
 
+- **[`docs/AUTON_AND_SCORING.md`](./docs/AUTON_AND_SCORING.md)** — Complete guide to all 4 Drive Modes, 3 Speed Profiles, 4 built-in WPILib Autonomous routines, adding custom Java Auto routines, Match Scoring rules, and the extended NT4 contract.
 - **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** — Student-friendly FRC Swerve Driver Training Guide covering all 6 built-in drills, medal targets, coaching cues, and a 30-minute team practice progression.
 - **[`BUILD_SPEC.md`](./BUILD_SPEC.md)** — Original architecture & executable build specification.
 - **[`docs/AXIS_CONVERSION.md`](./docs/AXIS_CONVERSION.md)** — Locked WPILib → Three.js & Unity coordinate transforms, camera positions, and sign checklist.

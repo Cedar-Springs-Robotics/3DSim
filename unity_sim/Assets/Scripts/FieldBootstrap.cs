@@ -21,6 +21,7 @@ namespace FrcSim
         public CameraRigController cameraRigController;
         public ModeToggle modeToggle;
         public TrainingScenarioController trainingScenarioController;
+        public MatchAutonController matchAutonController;
 
         [Header("Field & Physics Settings")]
         public float gamePieceMassKg = 5.0f;
@@ -40,6 +41,7 @@ namespace FrcSim
                 EnsureHudCanvas();
             }
             EnsureTrainingController();
+            EnsureMatchAutonController();
         }
 
         private void Update()
@@ -57,10 +59,11 @@ namespace FrcSim
             double hdg = nt?.GetRobotHeadingDeg() ?? 0.0;
             string cam = cameraRigController != null ? cameraRigController.ActiveCameraName : "N/A";
             string mode = robotPoseBridge != null && robotPoseBridge.usePhysicsMode ? "PHYSICS" : "VISUAL ONLY";
+            string driveMode = DriveModeUtil.GetDisplayName(nt != null ? nt.GetDriveModeEnum() : DriveMode.SwerveField);
 
             m_hudStatusText.text =
-                $"{status} | Mode [P]: {mode} | Cam [1-6/R/0]: {cam}\n" +
-                $"Pose (WPI): X={wx:F2} m  Y={wy:F2} m  Hdg={hdg:F1} deg | Drive: WASD/QE  F=FieldRel  T=Training  Backspace=Reset";
+                $"{status} | Mode [P]: {mode} | Drive [G]: {driveMode} | Cam [1-6/R/0]: {cam}\n" +
+                $"Pose (WPI): X={wx:F2} m  Y={wy:F2} m  Hdg={hdg:F1} deg | M=Match/Auton  Z/X/C/Space=Score  T=Training  Backspace=Reset";
         }
 
         private void EnsureNetworkTablesReader()
@@ -398,6 +401,26 @@ namespace FrcSim
             if (canvasGo != null)
             {
                 trainingScenarioController.hudCanvas = canvasGo.GetComponent<Canvas>();
+            }
+        }
+
+        private void EnsureMatchAutonController()
+        {
+            if (matchAutonController == null)
+            {
+                matchAutonController = FindObjectOfType<MatchAutonController>();
+            }
+            if (matchAutonController == null)
+            {
+                var go = new GameObject("MatchAutonController");
+                matchAutonController = go.AddComponent<MatchAutonController>();
+            }
+
+            matchAutonController.robotPoseBridge = robotPoseBridge;
+            var canvasGo = GameObject.Find("SimHudCanvas");
+            if (canvasGo != null)
+            {
+                matchAutonController.hudCanvas = canvasGo.GetComponent<Canvas>();
             }
         }
 

@@ -1,4 +1,12 @@
-import type { CadRotationPreset, CadScalePreset, CameraId, Vec3 } from './types';
+import type {
+  AutonId,
+  CadRotationPreset,
+  CadScalePreset,
+  CameraId,
+  DriveMode,
+  SpeedProfile,
+  Vec3,
+} from './types';
 
 /** Official full-scale FRC field dimensions (meters) */
 export const FIELD_LENGTH_M = 16.46; // X: 0 (Blue wall) -> 16.46 (Red wall)
@@ -33,6 +41,81 @@ export const DEFAULT_NT4_URL = 'ws://127.0.0.1:5810/nt/frc-web-sim';
 export const MAX_LINEAR_SPEED_MPS = 4.2;
 export const MAX_ANGULAR_SPEED_RADPS = 3.2;
 export const PRECISION_SPEED_SCALE = 0.35;
+export const TRACK_WIDTH_M = 0.70;
+
+export const DRIVE_MODE_ORDER: readonly DriveMode[] = [
+  'swerve-field',
+  'swerve-robot',
+  'arcade',
+  'tank',
+];
+
+export const DRIVE_MODE_LABELS: Record<DriveMode, { short: string; label: string }> = {
+  'swerve-field': { short: 'SWERVE FIELD', label: 'Swerve (Field-Rel)' },
+  'swerve-robot': { short: 'SWERVE ROBOT', label: 'Swerve (Robot-Rel)' },
+  arcade: { short: 'ARCADE', label: 'Arcade Drive' },
+  tank: { short: 'TANK', label: 'Tank Drive' },
+};
+
+export interface SpeedProfileConfig {
+  id: SpeedProfile;
+  label: string;
+  maxLinearMps: number;
+  maxAngularRadps: number;
+}
+
+export const SPEED_PROFILES: Record<SpeedProfile, SpeedProfileConfig> = {
+  rookie: { id: 'rookie', label: 'Rookie 2.5', maxLinearMps: 2.5, maxAngularRadps: 3.0 },
+  standard: { id: 'standard', label: 'Standard 4.8', maxLinearMps: 4.8, maxAngularRadps: 5.5 },
+  turbo: { id: 'turbo', label: 'Turbo 5.5', maxLinearMps: 5.5, maxAngularRadps: 6.8 },
+};
+
+export interface AutonOptionMeta {
+  id: AutonId;
+  label: string;
+  description: string;
+  expectedPts: number;
+}
+
+export const AUTON_ROUTINES: ReadonlyArray<AutonOptionMeta> = [
+  {
+    id: 'mobility',
+    label: 'Leave Zone (Mobility)',
+    description: 'Drives past Blue Auto Line (+2 pts)',
+    expectedPts: 2,
+  },
+  {
+    id: 'one-piece-score',
+    label: '1-Piece Score & Leave',
+    description: 'Scores preload Speaker (+5) & leaves (+2)',
+    expectedPts: 7,
+  },
+  {
+    id: 'two-piece-center',
+    label: '2-Piece Center Auto',
+    description: 'Scores preload (+5), intakes center Note, scores 2nd (+5) & leaves (+2)',
+    expectedPts: 12,
+  },
+  {
+    id: 'amp-side-auto',
+    label: 'Amp-Side 2-Piece Auto',
+    description: 'Scores Amp (+2), intakes North Note, scores Speaker (+5) & leaves (+2)',
+    expectedPts: 9,
+  },
+];
+
+/** Scoring structures & thresholds in WPILib coordinates (meters) */
+export const BLUE_SPEAKER_WPI = { x: 0.3, y: 4.115, z: 1.95 } as const;
+export const RED_SPEAKER_WPI = { x: 16.16, y: 4.115, z: 1.95 } as const;
+export const BLUE_AMP_WPI = { x: 2.4, y: 8.23, z: 0.92 } as const;
+export const RED_AMP_WPI = { x: 14.06, y: 8.23, z: 0.92 } as const;
+
+export const SPEAKER_SCORE_RANGE_M = 4.2;
+export const AMP_SCORE_RANGE_M = 2.0;
+export const INTAKE_RANGE_M = 1.2;
+export const AUTO_LEAVE_X_M = 3.3;
+export const AUTON_DURATION_SEC = 15.0;
+export const TELEOP_DURATION_SEC = 120.0;
 
 /** CAD scale presets */
 export const CAD_SCALE_FACTORS: Record<CadScalePreset, number> = {

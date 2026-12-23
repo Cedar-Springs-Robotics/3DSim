@@ -115,8 +115,37 @@
           <div class="training-tip" id="training-pill-tip">Drive smoothly through the cyan gate!</div>
         </section>
 
+        <!-- Top-Center Live Match Scoreboard Pill (mutually exclusive with Training Pill) -->
+        <section class="glass-card match-pill hidden" id="match-scoreboard-pill" aria-live="polite">
+          <div class="match-pill-top">
+            <div class="match-pill-phase-wrap">
+              <span class="phase-badge standby" id="match-phase-badge">STANDBY</span>
+              <span class="match-clock" id="match-clock">00.0s</span>
+            </div>
+            <div class="match-score-wrap">
+              <span class="match-score-label">SCORE</span>
+              <span class="match-score-total" id="match-total-score">0</span>
+            </div>
+          </div>
+          <div class="match-pill-breakdown">
+            <span class="score-chip" id="match-auto-score">AUTO 0</span>
+            <span class="score-chip" id="match-teleop-score">TELEOP 0</span>
+            <span class="score-chip" id="match-speaker-count">SPK 0</span>
+            <span class="score-chip" id="match-amp-count">AMP 0</span>
+            <span class="score-chip leave-chip hidden" id="match-leave-chip">LEAVE +2</span>
+            <span class="score-chip note-chip hidden" id="match-note-chip">● NOTE</span>
+          </div>
+          <div class="match-pill-step" id="match-auton-step">Select Auton or press M for Match controls</div>
+        </section>
+
         <div class="right-stack">
           <div class="action-strip">
+            <button id="btn-match-panel" type="button" class="pill-btn match-btn">
+              Match &amp; Auton (M)
+            </button>
+            <button id="btn-drive-mode" type="button" class="pill-btn drive-mode-btn">
+              SWERVE FIELD (G)
+            </button>
             <button id="btn-training-drawer" type="button" class="pill-btn training-btn">
               Training Drills (T)
             </button>
@@ -133,6 +162,61 @@
               Reset Field (⌫)
             </button>
           </div>
+
+          <!-- Collapsible Match, Auton & Drive Config Panel -->
+          <section class="glass-card match-panel hidden" id="match-panel" aria-label="Match, Auton & Drive Controls">
+            <div class="match-panel-header">
+              <span class="match-panel-title">Match, Auton &amp; Drive</span>
+              <button id="btn-match-panel-close" type="button" class="mini-icon-btn" title="Close Panel (M)">✕</button>
+            </div>
+
+            <div class="match-section">
+              <span class="match-section-label">Drive Mode <kbd>G</kbd></span>
+              <div class="seg-grid-2" id="drive-mode-group">
+                <button type="button" class="seg-btn active" data-drive-mode="swerve-field">Swerve Field</button>
+                <button type="button" class="seg-btn" data-drive-mode="swerve-robot">Swerve Robot</button>
+                <button type="button" class="seg-btn" data-drive-mode="arcade">Arcade</button>
+                <button type="button" class="seg-btn" data-drive-mode="tank">Tank</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <span class="match-section-label">Speed Profile</span>
+              <div class="seg-grid-3" id="speed-profile-group">
+                <button type="button" class="seg-btn" data-speed-profile="rookie">Rookie 2.5</button>
+                <button type="button" class="seg-btn active" data-speed-profile="standard">Standard 4.8</button>
+                <button type="button" class="seg-btn" data-speed-profile="turbo">Turbo 5.5</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <label class="match-section-label" for="match-auton-select">Autonomous Routine</label>
+              <select id="match-auton-select" class="match-select">
+                <option value="mobility">Leave Zone (Mobility · 2 pts)</option>
+                <option value="one-piece-score">1-Piece Score &amp; Leave (7 pts)</option>
+                <option value="two-piece-center" selected>2-Piece Center Auto (12 pts)</option>
+                <option value="amp-side-auto">Amp-Side 2-Piece Auto (9 pts)</option>
+              </select>
+              <div class="match-btn-grid">
+                <button id="btn-run-auton" type="button" class="match-act-btn primary">Run Auton (15s)</button>
+                <button id="btn-start-match" type="button" class="match-act-btn success">Start Full Match</button>
+                <button id="btn-start-teleop" type="button" class="match-act-btn">Teleop Practice</button>
+                <button id="btn-reset-match" type="button" class="match-act-btn danger">Reset Match</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <div class="match-section-row">
+                <span class="match-section-label">Game-Piece Actions</span>
+                <span class="carry-chip empty" id="match-carry-chip">EMPTY</span>
+              </div>
+              <div class="seg-grid-3">
+                <button id="btn-action-intake" type="button" class="match-act-btn">Intake (Z)</button>
+                <button id="btn-action-speaker" type="button" class="match-act-btn accent">Speaker (X)</button>
+                <button id="btn-action-amp" type="button" class="match-act-btn">Amp (C)</button>
+              </div>
+            </div>
+          </section>
 
           <section class="glass-card cad-card">
             <div class="cad-header">
@@ -176,21 +260,23 @@
           <span class="active-cam-badge" id="hud-active-cam">Overhead Free Orbit</span>
           <div class="camera-bar" id="camera-bar"></div>
         </div>
-        <div class="controls-hint">
+        <div class="controls-hint" id="controls-hint">
           <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive ·
           <kbd>Q</kbd><kbd>E</kbd> Rotate ·
-          <kbd>Shift</kbd> Slow ·
-          <kbd>1</kbd>–<kbd>6</kbd> Stations ·
-          <kbd>R</kbd> Robot ·
-          <kbd>0</kbd> Orbit ·
-          <kbd>P</kbd> Physics ·
-          <kbd>F</kbd> Field-Rel ·
+          <kbd>G</kbd> Mode ·
+          <kbd>Z</kbd> Intake ·
+          <kbd>X</kbd> Speaker ·
+          <kbd>C</kbd> Amp ·
+          <kbd>Space</kbd> Smart ·
+          <kbd>M</kbd> Match ·
           <kbd>T</kbd> Drills ·
-          <kbd>Enter</kbd> Retry ·
-          <kbd>Esc</kbd> Exit
+          <kbd>1</kbd>–<kbd>6</kbd>/<kbd>R</kbd>/<kbd>0</kbd> Cams
         </div>
       </div>
     </div>
+
+    <!-- Floating Score Toast Pop-Up -->
+    <div class="score-toast hidden" id="score-toast" aria-live="assertive">+5 AUTO SPEAKER!</div>
 
     <!-- Training Drills Drawer Modal -->
     <div class="training-drawer-backdrop hidden" id="training-drawer-backdrop">

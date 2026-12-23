@@ -231,6 +231,180 @@ class NetworkTablesIntegrationTest {
         }
     }
 
+    @Test
+    void publishesAndHandlesMultiDriveAutonAndScoringOverLiveNt4() throws InterruptedException {
+        NetworkTable sim = m_clientInst.getTable("sim");
+        PubSubOption rate50Hz = PubSubOption.periodic(0.02);
+        PubSubOption sendAll = PubSubOption.sendAll(true);
+
+        // New telemetry subscribers
+        StringSubscriber driveModeSub = sim.getStringTopic("robot/driveMode").subscribe("", rate50Hz);
+        StringSubscriber speedProfileSub = sim.getStringTopic("robot/speedProfile").subscribe("", rate50Hz);
+        DoubleSubscriber headingSub = sim.getDoubleTopic("robot/heading").subscribe(0.0, rate50Hz);
+        DoubleSubscriber[] modAngleSubs = new DoubleSubscriber[4];
+        for (int i = 0; i < 4; i++) {
+            modAngleSubs[i] = sim.getDoubleTopic("modules/" + i + "/angle").subscribe(-999.0, rate50Hz);
+        }
+        StringSubscriber phaseSub = sim.getStringTopic("match/phase").subscribe("", rate50Hz);
+        DoubleSubscriber timeRemSub = sim.getDoubleTopic("match/timeRemaining").subscribe(-1.0, rate50Hz);
+        StringSubscriber autonSelSub = sim.getStringTopic("match/autonSelected").subscribe("", rate50Hz);
+        StringSubscriber autonStepSub = sim.getStringTopic("match/autonStep").subscribe("", rate50Hz);
+        BooleanSubscriber hasPieceSub = sim.getBooleanTopic("scoring/hasGamePiece").subscribe(false, rate50Hz);
+        DoubleSubscriber totalScoreSub = sim.getDoubleTopic("scoring/totalScore").subscribe(-1.0, rate50Hz);
+        DoubleSubscriber autoScoreSub = sim.getDoubleTopic("scoring/autoScore").subscribe(-1.0, rate50Hz);
+        DoubleSubscriber teleopScoreSub = sim.getDoubleTopic("scoring/teleopScore").subscribe(-1.0, rate50Hz);
+        DoubleSubscriber speakerCountSub = sim.getDoubleTopic("scoring/speakerCount").subscribe(-1.0, rate50Hz);
+        DoubleSubscriber ampCountSub = sim.getDoubleTopic("scoring/ampCount").subscribe(-1.0, rate50Hz);
+        BooleanSubscriber leaveBonusSub = sim.getBooleanTopic("scoring/leaveBonus").subscribe(false, rate50Hz);
+        StringSubscriber lastEventSub = sim.getStringTopic("scoring/lastEvent").subscribe("", rate50Hz, sendAll);
+        DoubleSubscriber lastEventSeqSub = sim.getDoubleTopic("scoring/lastEventSeq").subscribe(-1.0, rate50Hz, sendAll);
+
+        // New control publishers
+        StringPublisher driveModePub = sim.getStringTopic("control/driveMode").publish(rate50Hz);
+        StringPublisher speedProfilePub = sim.getStringTopic("control/speedProfile").publish(rate50Hz);
+        DoublePublisher leftTrackPub = sim.getDoubleTopic("input/leftTrack").publish(rate50Hz);
+        DoublePublisher rightTrackPub = sim.getDoubleTopic("input/rightTrack").publish(rate50Hz);
+        StringPublisher autonSelPub = sim.getStringTopic("auton/selected").publish(rate50Hz);
+        StringPublisher matchCmdPub = sim.getStringTopic("match/command").publish(rate50Hz);
+        DoublePublisher matchCmdSeqPub = sim.getDoubleTopic("match/commandSeq").publish(rate50Hz);
+        StringPublisher scoringCmdPub = sim.getStringTopic("scoring/command").publish(rate50Hz);
+        DoublePublisher scoringCmdSeqPub = sim.getDoubleTopic("scoring/commandSeq").publish(rate50Hz);
+        DoublePublisher resetPub = sim.getDoubleTopic("control/reset").publish(rate50Hz);
+        DoublePublisher resetXPub = sim.getDoubleTopic("control/resetX").publish(rate50Hz);
+        DoublePublisher resetYPub = sim.getDoubleTopic("control/resetY").publish(rate50Hz);
+        DoublePublisher resetHeadingPub = sim.getDoubleTopic("control/resetHeading").publish(rate50Hz);
+
+        try {
+            // 1. Switch to Tank + Turbo over live NT4 and spin in place
+            driveModePub.set("tank");
+            speedProfilePub.set("turbo");
+            leftTrackPub.set(0.8);
+            rightTrackPub.set(-0.8);
+            m_clientInst.flush();
+
+            for (int tick = 0; tick < 20; tick++) {
+                Thread.sleep(20);
+                m_robot.teleopPeriodic();
+                m_robot.robotPeriodic();
+            }
+            Thread.sleep(40);
+
+            assertEquals("tank", driveModeSub.get());
+            assertEquals("turbo", speedProfileSub.get());
+            assertTrue(Math.abs(headingSub.get()) > 20.0, "Tank spin should change heading, got " + headingSub.get());
+            for (int i = 0; i < 4; i++) {
+                assertEquals(0.0, modAngleSubs[i].get(), 1.0, "Tank mode must keep module " + i + " at 0 deg");
+            }
+
+            // 2. Start "one-piece-score" Auton over live NT4 and verify score + events publish
+            leftTrackPub.set(0.0);
+            rightTrackPub.set(0.0);
+            autonSelPub.set("one-piece-score");
+            matchCmdPub.set("start-auton");
+            matchCmdSeqPub.set(1.0);
+            m_clientInst.flush();
+
+            // Wait a couple ticks for command to arrive over loopback NT4, then run fast simulation ticks
+            for (int tick = 0; tick < 5; tick++) {
+                Thread.sleep(20);
+                m_robot.teleopPeriodic();
+                m_robot.robotPeriodic();
+            }
+            assertEquals("AUTON", phaseSub.get());
+            assertEquals("one-piece-score", autonSelSub.get());
+            assertTrue(timeRemSub.get() > 14.0 && timeRemSub.get() <= 15.0);
+            assertFalse(autonStepSub.get().isBlank());
+
+            for (int tick = 0; tick < 300; tick++) {
+                m_robot.teleopPeriodic();
+                m_robot.robotPeriodic();
+                if (m_robot.getAutonEngine().isCompleted()) {
+                    break;
+                }
+            }
+            Thread.sleep(50);
+
+            assertEquals(7.0, totalScoreSub.get(), 1e-6, "one-piece-score should reach 7 pts over NT4");
+            assertEquals(7.0, autoScoreSub.get(), 1e-6);
+            assertEquals(1.0, speakerCountSub.get(), 1e-6);
+            assertTrue(leaveBonusSub.get());
+            assertTrue(lastEventSeqSub.get() >= 2.0);
+            assertFalse(lastEventSub.get().isBlank());
+
+            // 3. Switch to TELEOP, move next to Blue Amp, intake & score Amp over live NT4
+            matchCmdPub.set("start-teleop");
+            matchCmdSeqPub.set(2.0);
+            resetXPub.set(2.4);
+            resetYPub.set(7.4);
+            resetHeadingPub.set(90.0);
+            resetPub.set(1.0);
+            m_clientInst.flush();
+            for (int tick = 0; tick < 5; tick++) {
+                Thread.sleep(20);
+                m_robot.teleopPeriodic();
+                m_robot.robotPeriodic();
+            }
+            assertEquals("TELEOP", phaseSub.get());
+
+            scoringCmdPub.set("intake");
+            scoringCmdSeqPub.set(1.0);
+            m_clientInst.flush();
+            for (int tick = 0; tick < 4; tick++) {
+                Thread.sleep(20);
+                m_robot.teleopPeriodic();
+                m_robot.robotPeriodic();
+            }
+            assertTrue(hasPieceSub.get(), "Intake command over NT4 must set hasGamePiece=true");
+
+            scoringCmdPub.set("score-amp");
+            scoringCmdSeqPub.set(2.0);
+            m_clientInst.flush();
+            for (int tick = 0; tick < 4; tick++) {
+                Thread.sleep(20);
+                m_robot.teleopPeriodic();
+                m_robot.robotPeriodic();
+            }
+            assertFalse(hasPieceSub.get(), "Amp score should consume Note");
+            assertEquals(1.0, ampCountSub.get(), 1e-6);
+            assertEquals(1.0, teleopScoreSub.get(), 1e-6);
+            assertEquals(8.0, totalScoreSub.get(), 1e-6);
+            assertEquals("+1 TELEOP AMP!", lastEventSub.get());
+        } finally {
+            driveModeSub.close();
+            speedProfileSub.close();
+            headingSub.close();
+            for (int i = 0; i < 4; i++) {
+                modAngleSubs[i].close();
+            }
+            phaseSub.close();
+            timeRemSub.close();
+            autonSelSub.close();
+            autonStepSub.close();
+            hasPieceSub.close();
+            totalScoreSub.close();
+            autoScoreSub.close();
+            teleopScoreSub.close();
+            speakerCountSub.close();
+            ampCountSub.close();
+            leaveBonusSub.close();
+            lastEventSub.close();
+            lastEventSeqSub.close();
+            driveModePub.close();
+            speedProfilePub.close();
+            leftTrackPub.close();
+            rightTrackPub.close();
+            autonSelPub.close();
+            matchCmdPub.close();
+            matchCmdSeqPub.close();
+            scoringCmdPub.close();
+            scoringCmdSeqPub.close();
+            resetPub.close();
+            resetXPub.close();
+            resetYPub.close();
+            resetHeadingPub.close();
+        }
+    }
+
     private static int findFreePort() throws IOException {
         try (ServerSocket socket = new ServerSocket(0)) {
             socket.setReuseAddress(true);

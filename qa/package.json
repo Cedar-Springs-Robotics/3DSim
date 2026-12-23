@@ -7,7 +7,8 @@
   "scripts": {
     "probe:nt4": "node nt4_probe.mjs",
     "verify:browser": "node verify_and_capture.mjs",
-    "verify:training": "node verify_training.mjs"
+    "verify:training": "node verify_training.mjs",
+    "verify:auton": "node verify_auton_and_drive.mjs"
   },
   "dependencies": {
     "@msgpack/msgpack": "^3.0.0",

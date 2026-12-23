@@ -45,6 +45,9 @@ public final class Constants {
         public static final SwerveDriveKinematics kDriveKinematics =
             new SwerveDriveKinematics(kFrontLeft, kFrontRight, kBackLeft, kBackRight);
 
+        /** Track width (distance between left and right wheel tracks) in meters for Arcade/Tank kinematics. */
+        public static final double kTrackWidthMeters = 0.70;
+
         /**
          * REV MAXSwerve wheel radius in meters.
          * Default: 0.0381 m (3-inch REV MAXSwerve wheel, 0.0762 m diameter).

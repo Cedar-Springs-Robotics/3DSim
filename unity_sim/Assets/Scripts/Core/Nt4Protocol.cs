@@ -34,20 +34,49 @@ namespace FrcSim.Core
         public const string RobotFieldRelative = "/sim/robot/fieldRelative";
         public const string RobotMode = "/sim/robot/mode";
         public const string RobotHeartbeat = "/sim/robot/heartbeat";
+        public const string RobotDriveMode = "/sim/robot/driveMode";
+        public const string RobotSpeedProfile = "/sim/robot/speedProfile";
 
         public static string ModuleAngle(int index) => $"/sim/modules/{index}/angle";
         public static string ModuleSpeed(int index) => $"/sim/modules/{index}/speed";
+
+        public const string MatchPhase = "/sim/match/phase";
+        public const string MatchTimeRemaining = "/sim/match/timeRemaining";
+        public const string MatchAutonSelected = "/sim/match/autonSelected";
+        public const string MatchAutonStep = "/sim/match/autonStep";
+
+        public const string ScoringHasGamePiece = "/sim/scoring/hasGamePiece";
+        public const string ScoringTotalScore = "/sim/scoring/totalScore";
+        public const string ScoringAutoScore = "/sim/scoring/autoScore";
+        public const string ScoringTeleopScore = "/sim/scoring/teleopScore";
+        public const string ScoringSpeakerCount = "/sim/scoring/speakerCount";
+        public const string ScoringAmpCount = "/sim/scoring/ampCount";
+        public const string ScoringLeaveBonus = "/sim/scoring/leaveBonus";
+        public const string ScoringLastEvent = "/sim/scoring/lastEvent";
+        public const string ScoringLastEventSeq = "/sim/scoring/lastEventSeq";
 
         public const string InputVx = "/sim/input/vx";
         public const string InputVy = "/sim/input/vy";
         public const string InputOmega = "/sim/input/omega";
         public const string InputFieldRelative = "/sim/input/fieldRelative";
+        public const string InputLeftTrack = "/sim/input/leftTrack";
+        public const string InputRightTrack = "/sim/input/rightTrack";
+        public const string InputThrottle = "/sim/input/throttle";
+        public const string InputTurn = "/sim/input/turn";
 
         public const string ControlReset = "/sim/control/reset";
         public const string ControlResetX = "/sim/control/resetX";
         public const string ControlResetY = "/sim/control/resetY";
         public const string ControlResetHeading = "/sim/control/resetHeading";
         public const string ControlMode = "/sim/control/mode";
+        public const string ControlDriveMode = "/sim/control/driveMode";
+        public const string ControlSpeedProfile = "/sim/control/speedProfile";
+
+        public const string AutonSelected = "/sim/auton/selected";
+        public const string MatchCommand = "/sim/match/command";
+        public const string MatchCommandSeq = "/sim/match/commandSeq";
+        public const string ScoringCommand = "/sim/scoring/command";
+        public const string ScoringCommandSeq = "/sim/scoring/commandSeq";
     }
 
     public sealed class Nt4ServerMessage

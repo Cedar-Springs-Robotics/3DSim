@@ -9,9 +9,21 @@ import {
 } from '../core/constants';
 import { wpiToThree } from '../core/axisConverter';
 
+export interface ScoringTargetVisual {
+  glowMat: THREE.MeshStandardMaterial;
+  baseEmissiveIntensity: number;
+  targetPosThree: THREE.Vector3;
+}
+
 export interface ArenaAssets {
   group: THREE.Group;
   gamePieceMeshes: Map<string, THREE.Object3D>;
+  scoringTargets: {
+    'blue-speaker': ScoringTargetVisual;
+    'red-speaker': ScoringTargetVisual;
+    'blue-amp': ScoringTargetVisual;
+    'red-amp': ScoringTargetVisual;
+  };
 }
 
 /**
@@ -316,6 +328,12 @@ export function buildArena(scene: THREE.Scene): ArenaAssets {
   buildAllianceWall(group, 'blue', -FIELD_HALF_LENGTH_M, steelMat, aluminumMat, polycarbMat);
   buildAllianceWall(group, 'red', FIELD_HALF_LENGTH_M, steelMat, aluminumMat, polycarbMat);
 
+  // 3D Competition Scoring Structures: Blue & Red Speakers + Blue & Red Amps
+  const blueSpeaker = buildSpeakerStructure(group, 'blue', steelMat, aluminumMat);
+  const redSpeaker = buildSpeakerStructure(group, 'red', steelMat, aluminumMat);
+  const blueAmp = buildAmpStructure(group, 'blue', steelMat, aluminumMat);
+  const redAmp = buildAmpStructure(group, 'red', steelMat, aluminumMat);
+
   // Midfield Stage Truss Structures (Blue & Red)
   buildStageTruss(group, 'blue');
   buildStageTruss(group, 'red');
@@ -403,7 +421,16 @@ export function buildArena(scene: THREE.Scene): ArenaAssets {
   }
 
   scene.add(group);
-  return { group, gamePieceMeshes };
+  return {
+    group,
+    gamePieceMeshes,
+    scoringTargets: {
+      'blue-speaker': blueSpeaker,
+      'red-speaker': redSpeaker,
+      'blue-amp': blueAmp,
+      'red-amp': redAmp,
+    },
+  };
 }
 
 function buildAllianceWall(
@@ -553,4 +580,295 @@ function buildStageTruss(parent: THREE.Group, alliance: 'blue' | 'red'): void {
   crossbar.position.set(midX, 2.18, midZ);
   crossbar.castShadow = true;
   parent.add(crossbar);
+}
+
+/**
+ * Creates a crisp high-contrast badge texture for Speaker / Amp scoring structures.
+ */
+function createGoalBadgeTexture(
+  label: string,
+  accentHex: string,
+  subText: string,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 144;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#0b1220';
+  ctx.fillRect(0, 0, 512, 144);
+
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 10;
+  ctx.strokeRect(6, 6, 500, 132);
+
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(10, 10, 492, 14);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '900 50px Inter, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 256, 68);
+
+  ctx.fillStyle = accentHex;
+  ctx.font = '800 22px Inter, system-ui, sans-serif';
+  ctx.fillText(subText, 256, 114);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * Builds an unmistakable 3D FRC Speaker subwoofer + overhanging hood with glowing target opening
+ * and crisp alliance label. Keeps center driver-station sightline open between subwoofer and hood!
+ * - Blue Speaker: wx = 0.0..0.95, wy = 4.115 (facing +X)
+ * - Red Speaker:  wx = 15.51..16.46, wy = 4.115 (facing -X)
+ */
+function buildSpeakerStructure(
+  parent: THREE.Group,
+  alliance: 'blue' | 'red',
+  steelMat: THREE.Material,
+  aluminumMat: THREE.Material,
+): ScoringTargetVisual {
+  const isBlue = alliance === 'blue';
+  const anchor = wpiToThree(isBlue ? 0.0 : FIELD_LENGTH_M, FIELD_HALF_WIDTH_M, 0);
+  const group = new THREE.Group();
+  group.name = `${alliance.toUpperCase()}_Speaker`;
+  group.position.set(anchor.x, 0, anchor.z);
+  if (!isBlue) {
+    group.rotation.y = Math.PI;
+  }
+
+  const accentHex = isBlue ? '#38bdf8' : '#fb7185';
+  const deepHex = isBlue ? '#1d4ed8' : '#dc2626';
+  const hoodDarkMat = new THREE.MeshStandardMaterial({
+    color: '#172033',
+    roughness: 0.36,
+    metalness: 0.72,
+  });
+  const allianceTrimMat = new THREE.MeshStandardMaterial({
+    color: deepHex,
+    roughness: 0.35,
+    metalness: 0.45,
+  });
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: accentHex,
+    emissive: isBlue ? '#0ea5e9' : '#f43f5e',
+    emissiveIntensity: 1.8,
+    roughness: 0.2,
+    metalness: 0.15,
+  });
+
+  // 1. Angled subwoofer base protruding 0.95 m into field (kept low so Blue/Red 2 POV sees over it)
+  const subBase = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.22, 2.05), hoodDarkMat);
+  subBase.position.set(0.475, 0.11, 0);
+  subBase.castShadow = true;
+  subBase.receiveShadow = true;
+  group.add(subBase);
+
+  const subRamp = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.06, 1.98), allianceTrimMat);
+  subRamp.position.set(0.46, 0.25, 0);
+  subRamp.rotation.z = -0.18;
+  subRamp.receiveShadow = true;
+  group.add(subRamp);
+
+  // Subtle glowing subwoofer front lip bar
+  const subLip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 1.96), glowMat);
+  subLip.position.set(0.95, 0.04, 0);
+  group.add(subLip);
+
+  // 2. Side vertical support columns at z = ±1.02 (frames the opening cleanly)
+  for (const zSign of [-1, 1]) {
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.52, 0.12), steelMat);
+    col.position.set(0.12, 1.26, zSign * 1.02);
+    col.castShadow = true;
+    group.add(col);
+
+    // Diagonal brace up to overhanging hood
+    const brace = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.09, 0.09), aluminumMat);
+    brace.position.set(0.5, 2.15, zSign * 1.02);
+    brace.rotation.z = -0.34;
+    brace.castShadow = true;
+    group.add(brace);
+
+    // Side wing cheek plates of speaker hood
+    const cheek = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.62, 0.06), hoodDarkMat);
+    cheek.position.set(0.48, 2.06, zSign * 0.96);
+    cheek.castShadow = true;
+    group.add(cheek);
+  }
+
+  // 3. Overhanging angled speaker hood roof & bottom chute lip (target opening centered around y = 1.95 m)
+  const hoodRoof = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.08, 2.02), hoodDarkMat);
+  hoodRoof.position.set(0.5, 2.34, 0);
+  hoodRoof.rotation.z = -0.22;
+  hoodRoof.castShadow = true;
+  group.add(hoodRoof);
+
+  const hoodBottom = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.06, 1.94), steelMat);
+  hoodBottom.position.set(0.42, 1.72, 0);
+  hoodBottom.rotation.z = 0.24;
+  group.add(hoodBottom);
+
+  // 4. Glowing target opening backplane + LED border bars (unmistakable Speaker target at y ~ 1.95 m!)
+  const openingCore = new THREE.Mesh(
+    new THREE.BoxGeometry(0.06, 0.44, 1.38),
+    new THREE.MeshStandardMaterial({
+      color: isBlue ? '#0284c7' : '#e11d48',
+      emissive: isBlue ? '#38bdf8' : '#fb7185',
+      emissiveIntensity: 1.35,
+      transparent: true,
+      opacity: 0.82,
+      roughness: 0.15,
+    }),
+  );
+  openingCore.position.set(0.32, 1.98, 0);
+  group.add(openingCore);
+
+  // Outer glowing LED target frame right at the front lip (x = 0.94)
+  const topLed = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.065, 1.88), glowMat);
+  topLed.position.set(0.94, 2.22, 0);
+  group.add(topLed);
+
+  const botLed = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.055, 1.88), glowMat);
+  botLed.position.set(0.82, 1.78, 0);
+  group.add(botLed);
+
+  for (const zSign of [-1, 1]) {
+    const sideLed = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.48, 0.065), glowMat);
+    sideLed.position.set(0.88, 2.0, zSign * 0.91);
+    group.add(sideLed);
+  }
+
+  // 5. Crisp "BLUE SPEAKER" / "RED SPEAKER" sign on top fascia facing the field
+  const badgeTex = createGoalBadgeTexture(
+    isBlue ? 'BLUE SPEAKER' : 'RED SPEAKER',
+    accentHex,
+    'AUTO +5 · TELEOP +2',
+  );
+  const badgeMat = new THREE.MeshStandardMaterial({
+    map: badgeTex,
+    emissive: isBlue ? '#0369a1' : '#9f1239',
+    emissiveIntensity: 0.35,
+    roughness: 0.35,
+  });
+  const badge = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.44, 1.66), badgeMat);
+  badge.position.set(0.92, 2.66, 0);
+  group.add(badge);
+
+  parent.add(group);
+
+  const targetThree = wpiToThree(isBlue ? 0.52 : FIELD_LENGTH_M - 0.52, FIELD_HALF_WIDTH_M, 1.98);
+  return {
+    glowMat,
+    baseEmissiveIntensity: 1.8,
+    targetPosThree: new THREE.Vector3(targetThree.x, targetThree.y, targetThree.z),
+  };
+}
+
+/**
+ * Builds a glowing 3D FRC Amp vertical wall scoring pocket on the Left guardrail wall (wy = 8.15).
+ * - Blue Amp: wx = 2.4, wy = 8.15
+ * - Red Amp:  wx = 14.06, wy = 8.15
+ */
+function buildAmpStructure(
+  parent: THREE.Group,
+  alliance: 'blue' | 'red',
+  steelMat: THREE.Material,
+  aluminumMat: THREE.Material,
+): ScoringTargetVisual {
+  const isBlue = alliance === 'blue';
+  const wx = isBlue ? 2.4 : 14.06;
+  const anchor = wpiToThree(wx, 8.15, 0);
+
+  const group = new THREE.Group();
+  group.name = `${alliance.toUpperCase()}_Amp`;
+  group.position.set(anchor.x, 0, anchor.z);
+
+  const accentHex = isBlue ? '#38bdf8' : '#fb7185';
+  const amberHex = '#f59e0b';
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: amberHex,
+    emissive: isBlue ? '#38bdf8' : '#f97316',
+    emissiveIntensity: 1.75,
+    roughness: 0.2,
+  });
+  const pocketMat = new THREE.MeshStandardMaterial({
+    color: isBlue ? '#1e3a8a' : '#7f1d1d',
+    emissive: isBlue ? '#2563eb' : '#dc2626',
+    emissiveIntensity: 0.9,
+    roughness: 0.3,
+  });
+
+  // Wall-mounted steel Amp cabinet
+  const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.98, 1.32, 0.22), steelMat);
+  cabinet.position.set(0, 0.66, 0);
+  cabinet.castShadow = true;
+  cabinet.receiveShadow = true;
+  group.add(cabinet);
+
+  // Aluminum vertical side rails framing the Amp pocket
+  for (const xSign of [-1, 1]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(0.07, 1.38, 0.28), aluminumMat);
+    rail.position.set(xSign * 0.47, 0.69, 0.02);
+    rail.castShadow = true;
+    group.add(rail);
+  }
+
+  // Glowing scoring pocket slot facing +Z (into field)
+  const pocketSlot = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.44, 0.06), pocketMat);
+  pocketSlot.position.set(0, 0.88, 0.11);
+  group.add(pocketSlot);
+
+  // Glowing LED perimeter bars around pocket
+  const topBar = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.055, 0.08), glowMat);
+  topBar.position.set(0, 1.12, 0.13);
+  group.add(topBar);
+
+  const botBar = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.055, 0.08), glowMat);
+  botBar.position.set(0, 0.64, 0.13);
+  group.add(botBar);
+
+  // Subtle floor zone apron marker right in front of Amp
+  const floorApron = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.2, 0.45),
+    new THREE.MeshStandardMaterial({
+      color: isBlue ? '#2563eb' : '#dc2626',
+      emissive: isBlue ? '#1d4ed8' : '#b91c1c',
+      emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 0.42,
+      roughness: 0.7,
+    }),
+  );
+  floorApron.rotation.x = -Math.PI / 2;
+  floorApron.position.set(0, 0.008, 0.34);
+  group.add(floorApron);
+
+  // Crisp "BLUE AMP" / "RED AMP" glowing badge mounted on top facing +Z into field
+  const badgeTex = createGoalBadgeTexture(
+    isBlue ? 'BLUE AMP' : 'RED AMP',
+    accentHex,
+    'AUTO +2 · TELEOP +1',
+  );
+  const badgeMat = new THREE.MeshStandardMaterial({
+    map: badgeTex,
+    emissive: isBlue ? '#0284c7' : '#be123c',
+    emissiveIntensity: 0.35,
+    roughness: 0.35,
+  });
+  const badge = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.36, 0.06), badgeMat);
+  badge.position.set(0, 1.54, 0.06);
+  group.add(badge);
+
+  parent.add(group);
+
+  const targetThree = wpiToThree(wx, 8.05, 0.92);
+  return {
+    glowMat,
+    baseEmissiveIntensity: 1.75,
+    targetPosThree: new THREE.Vector3(targetThree.x, targetThree.y, targetThree.z),
+  };
 }

@@ -1,6 +1,17 @@
 import { decodeMulti } from '@msgpack/msgpack';
 import { DEFAULT_NT4_URL } from './constants';
-import type { DriveCommand, RobotTelemetry, SimMode } from './types';
+import type {
+  AutonId,
+  DriveCommand,
+  DriveMode,
+  MatchCommand,
+  MatchPhase,
+  MatchStateSnapshot,
+  RobotTelemetry,
+  ScoringCommand,
+  SimMode,
+  SpeedProfile,
+} from './types';
 
 export const NT4_SUBPROTOCOLS = [
   'v4.1.networktables.first.wpi.edu',
@@ -250,6 +261,8 @@ export class Nt4Client {
   private publishers = new Map<string, PublisherRecord>();
   private nextPubUid = 100;
   private resetCounter = 0;
+  private matchCommandSeq = 0;
+  private scoringCommandSeq = 0;
 
   // Timestamp synchronization (microseconds)
   private serverTimeOffsetUs = 0;
@@ -272,11 +285,22 @@ export class Nt4Client {
     this.registerPublisher('/sim/input/vy', 'double');
     this.registerPublisher('/sim/input/omega', 'double');
     this.registerPublisher('/sim/input/fieldRelative', 'boolean');
+    this.registerPublisher('/sim/input/leftTrack', 'double');
+    this.registerPublisher('/sim/input/rightTrack', 'double');
+    this.registerPublisher('/sim/input/throttle', 'double');
+    this.registerPublisher('/sim/input/turn', 'double');
     this.registerPublisher('/sim/control/reset', 'double');
     this.registerPublisher('/sim/control/resetX', 'double');
     this.registerPublisher('/sim/control/resetY', 'double');
     this.registerPublisher('/sim/control/resetHeading', 'double');
     this.registerPublisher('/sim/control/mode', 'string');
+    this.registerPublisher('/sim/control/driveMode', 'string');
+    this.registerPublisher('/sim/control/speedProfile', 'string');
+    this.registerPublisher('/sim/auton/selected', 'string');
+    this.registerPublisher('/sim/match/command', 'string');
+    this.registerPublisher('/sim/match/commandSeq', 'double');
+    this.registerPublisher('/sim/scoring/command', 'string');
+    this.registerPublisher('/sim/scoring/commandSeq', 'double');
   }
 
   private registerPublisher(name: string, type: Nt4PublishType): PublisherRecord {
@@ -609,6 +633,60 @@ export class Nt4Client {
     };
   }
 
+  public readMatchState(fallback: MatchStateSnapshot): MatchStateSnapshot {
+    const rawPhase = this.getString('/sim/match/phase', fallback.phase);
+    const phase: MatchPhase =
+      rawPhase === 'AUTON' || rawPhase === 'TELEOP' || rawPhase === 'FINISHED' || rawPhase === 'STANDBY'
+        ? rawPhase
+        : fallback.phase;
+
+    const rawDrive = this.getString('/sim/robot/driveMode', fallback.driveMode);
+    const driveMode: DriveMode =
+      rawDrive === 'swerve-field' ||
+      rawDrive === 'swerve-robot' ||
+      rawDrive === 'arcade' ||
+      rawDrive === 'tank'
+        ? rawDrive
+        : fallback.driveMode;
+
+    const rawProfile = this.getString('/sim/robot/speedProfile', fallback.speedProfile);
+    const speedProfile: SpeedProfile =
+      rawProfile === 'rookie' || rawProfile === 'standard' || rawProfile === 'turbo'
+        ? rawProfile
+        : fallback.speedProfile;
+
+    const rawAuton = this.getString('/sim/match/autonSelected', fallback.autonSelected);
+    const autonSelected: AutonId =
+      rawAuton === 'mobility' ||
+      rawAuton === 'one-piece-score' ||
+      rawAuton === 'two-piece-center' ||
+      rawAuton === 'amp-side-auto'
+        ? rawAuton
+        : fallback.autonSelected;
+
+    return {
+      phase,
+      timeRemaining: this.getNumber('/sim/match/timeRemaining', fallback.timeRemaining),
+      autonSelected,
+      autonStep: this.getString('/sim/match/autonStep', fallback.autonStep),
+      driveMode,
+      speedProfile,
+      hasGamePiece: this.getBoolean('/sim/scoring/hasGamePiece', fallback.hasGamePiece),
+      totalScore: this.getNumber('/sim/scoring/totalScore', fallback.totalScore),
+      autoScore: this.getNumber('/sim/scoring/autoScore', fallback.autoScore),
+      teleopScore: this.getNumber('/sim/scoring/teleopScore', fallback.teleopScore),
+      speakerCount: this.getNumber('/sim/scoring/speakerCount', fallback.speakerCount),
+      ampCount: this.getNumber('/sim/scoring/ampCount', fallback.ampCount),
+      leaveBonus: this.getBoolean('/sim/scoring/leaveBonus', fallback.leaveBonus),
+      lastEvent: this.getString('/sim/scoring/lastEvent', fallback.lastEvent),
+      lastEventSeq: this.getNumber('/sim/scoring/lastEventSeq', fallback.lastEventSeq),
+    };
+  }
+
+  public getRegisteredPublisherNames(): string[] {
+    return Array.from(this.publishers.keys());
+  }
+
   private publishValue(topicName: string, value: unknown): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const pub = this.publishers.get(topicName);
@@ -627,10 +705,26 @@ export class Nt4Client {
     this.publishValue('/sim/input/vy', cmd.vy);
     this.publishValue('/sim/input/omega', cmd.omega);
     this.publishValue('/sim/input/fieldRelative', cmd.fieldRelative);
+    this.publishValue('/sim/input/throttle', cmd.throttle ?? 0);
+    this.publishValue('/sim/input/turn', cmd.turn ?? 0);
+    this.publishValue('/sim/input/leftTrack', cmd.leftTrack ?? 0);
+    this.publishValue('/sim/input/rightTrack', cmd.rightTrack ?? 0);
   }
 
   public publishMode(mode: SimMode): void {
     this.publishValue('/sim/control/mode', mode);
+  }
+
+  public publishDriveMode(mode: DriveMode): void {
+    this.publishValue('/sim/control/driveMode', mode);
+  }
+
+  public publishSpeedProfile(profile: SpeedProfile): void {
+    this.publishValue('/sim/control/speedProfile', profile);
+  }
+
+  public publishAutonSelected(id: AutonId): void {
+    this.publishValue('/sim/auton/selected', id);
   }
 
   public nextResetCounter(): number {
@@ -639,11 +733,35 @@ export class Nt4Client {
     return this.resetCounter;
   }
 
+  public nextMatchCommandSeq(): number {
+    const serverSeq = this.getNumber('/sim/match/commandSeq', 0);
+    this.matchCommandSeq = Math.max(this.matchCommandSeq + 1, serverSeq + 1, Date.now());
+    return this.matchCommandSeq;
+  }
+
+  public nextScoringCommandSeq(): number {
+    const serverSeq = this.getNumber('/sim/scoring/commandSeq', 0);
+    this.scoringCommandSeq = Math.max(this.scoringCommandSeq + 1, serverSeq + 1, Date.now());
+    return this.scoringCommandSeq;
+  }
+
   public publishReset(x: number, y: number, headingDeg: number): void {
     const counter = this.nextResetCounter();
     this.publishValue('/sim/control/resetX', x);
     this.publishValue('/sim/control/resetY', y);
     this.publishValue('/sim/control/resetHeading', headingDeg);
     this.publishValue('/sim/control/reset', counter);
+  }
+
+  public publishMatchCommand(command: MatchCommand): void {
+    const seq = this.nextMatchCommandSeq();
+    this.publishValue('/sim/match/command', command);
+    this.publishValue('/sim/match/commandSeq', seq);
+  }
+
+  public publishScoringCommand(command: ScoringCommand): void {
+    const seq = this.nextScoringCommandSeq();
+    this.publishValue('/sim/scoring/command', command);
+    this.publishValue('/sim/scoring/commandSeq', seq);
   }
 }

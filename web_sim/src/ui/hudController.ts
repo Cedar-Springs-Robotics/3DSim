@@ -1,9 +1,13 @@
-import { CAMERA_PRESETS } from '../core/constants';
+import { CAMERA_PRESETS, DRIVE_MODE_LABELS } from '../core/constants';
 import type {
+  AutonId,
   CadRotationPreset,
   CadScalePreset,
   CameraId,
+  DriveMode,
+  MatchStateSnapshot,
   SimStateSnapshot,
+  SpeedProfile,
 } from '../core/types';
 import type { SimEngine } from '../scene/simEngine';
 import { TRAINING_SCENARIOS, type MedalTier, type ScenarioId } from '../training/scenarios';
@@ -77,8 +81,35 @@ export class HudController {
   private completeNextBtnEl!: HTMLButtonElement;
 
   private trainingDrawerOpen = false;
+  private matchPanelOpen = false;
   private lastDrawerRenderKey = '';
   private lastCompletedKey = '';
+  private lastLegendDriveMode: DriveMode | null = null;
+  private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Match, Auton & Drive Config HUD elements
+  private matchPanelBtnEl!: HTMLButtonElement;
+  private driveModeBtnEl!: HTMLButtonElement;
+  private matchPanelEl!: HTMLElement;
+  private cadBodyEl!: HTMLElement;
+  private cadToggleBtnEl!: HTMLButtonElement;
+  private controlsHintEl!: HTMLElement;
+  private scoreToastEl!: HTMLElement;
+  private matchPillEl!: HTMLElement;
+  private matchPhaseBadgeEl!: HTMLElement;
+  private matchClockEl!: HTMLElement;
+  private matchTotalScoreEl!: HTMLElement;
+  private matchAutoScoreEl!: HTMLElement;
+  private matchTeleopScoreEl!: HTMLElement;
+  private matchSpeakerCountEl!: HTMLElement;
+  private matchAmpCountEl!: HTMLElement;
+  private matchLeaveChipEl!: HTMLElement;
+  private matchNoteChipEl!: HTMLElement;
+  private matchAutonStepEl!: HTMLElement;
+  private matchCarryChipEl!: HTMLElement;
+  private matchAutonSelectEl!: HTMLSelectElement;
+  private driveModeSegBtns: HTMLButtonElement[] = [];
+  private speedProfileSegBtns: HTMLButtonElement[] = [];
 
   constructor(engine: SimEngine) {
     this.engine = engine;
@@ -154,6 +185,36 @@ export class HudController {
     this.completeRawTimeEl = document.getElementById('complete-raw-time')!;
     this.completePenaltyTimeEl = document.getElementById('complete-penalty-time')!;
     this.completeNextBtnEl = document.getElementById('btn-complete-next') as HTMLButtonElement;
+
+    // Bind Match, Auton & Drive Config HUD elements
+    this.matchPanelBtnEl = document.getElementById('btn-match-panel') as HTMLButtonElement;
+    this.driveModeBtnEl = document.getElementById('btn-drive-mode') as HTMLButtonElement;
+    this.matchPanelEl = document.getElementById('match-panel')!;
+    this.cadBodyEl = document.getElementById('cad-panel-body')!;
+    this.cadToggleBtnEl = document.getElementById('btn-cad-panel-toggle') as HTMLButtonElement;
+    this.controlsHintEl = document.getElementById('controls-hint')!;
+    this.scoreToastEl = document.getElementById('score-toast')!;
+
+    this.matchPillEl = document.getElementById('match-scoreboard-pill')!;
+    this.matchPhaseBadgeEl = document.getElementById('match-phase-badge')!;
+    this.matchClockEl = document.getElementById('match-clock')!;
+    this.matchTotalScoreEl = document.getElementById('match-total-score')!;
+    this.matchAutoScoreEl = document.getElementById('match-auto-score')!;
+    this.matchTeleopScoreEl = document.getElementById('match-teleop-score')!;
+    this.matchSpeakerCountEl = document.getElementById('match-speaker-count')!;
+    this.matchAmpCountEl = document.getElementById('match-amp-count')!;
+    this.matchLeaveChipEl = document.getElementById('match-leave-chip')!;
+    this.matchNoteChipEl = document.getElementById('match-note-chip')!;
+    this.matchAutonStepEl = document.getElementById('match-auton-step')!;
+    this.matchCarryChipEl = document.getElementById('match-carry-chip')!;
+    this.matchAutonSelectEl = document.getElementById('match-auton-select') as HTMLSelectElement;
+
+    this.driveModeSegBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('#drive-mode-group [data-drive-mode]'),
+    );
+    this.speedProfileSegBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('#speed-profile-group [data-speed-profile]'),
+    );
   }
 
   private wireEvents(): void {
@@ -231,11 +292,54 @@ export class HudController {
     });
 
     // Collapsible CAD panel
-    const cadToggleBtn = document.getElementById('btn-cad-panel-toggle')!;
-    const cadBody = document.getElementById('cad-panel-body')!;
-    cadToggleBtn.addEventListener('click', () => {
-      const collapsed = cadBody.classList.toggle('collapsed');
-      cadToggleBtn.textContent = collapsed ? 'CAD Import ▸' : 'CAD Import ▾';
+    this.cadToggleBtnEl.addEventListener('click', () => {
+      const collapsed = this.cadBodyEl.classList.toggle('collapsed');
+      this.cadToggleBtnEl.textContent = collapsed ? 'CAD Import ▸' : 'CAD Import ▾';
+    });
+
+    // Match, Auton & Drive Config controls
+    this.matchPanelBtnEl.addEventListener('click', () => this.toggleMatchPanel());
+    document.getElementById('btn-match-panel-close')!.addEventListener('click', () => {
+      this.setMatchPanelOpen(false);
+    });
+    this.driveModeBtnEl.addEventListener('click', () => this.engine.cycleDriveMode());
+
+    for (const btn of this.driveModeSegBtns) {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.driveMode as DriveMode | undefined;
+        if (mode) this.engine.setDriveMode(mode);
+      });
+    }
+    for (const btn of this.speedProfileSegBtns) {
+      btn.addEventListener('click', () => {
+        const profile = btn.dataset.speedProfile as SpeedProfile | undefined;
+        if (profile) this.engine.setSpeedProfile(profile);
+      });
+    }
+
+    this.matchAutonSelectEl.addEventListener('change', () => {
+      this.engine.selectAuton(this.matchAutonSelectEl.value as AutonId);
+    });
+    document.getElementById('btn-run-auton')!.addEventListener('click', () => {
+      this.engine.runAuton();
+    });
+    document.getElementById('btn-start-match')!.addEventListener('click', () => {
+      this.engine.startMatch();
+    });
+    document.getElementById('btn-start-teleop')!.addEventListener('click', () => {
+      this.engine.startTeleop();
+    });
+    document.getElementById('btn-reset-match')!.addEventListener('click', () => {
+      this.engine.resetMatch();
+    });
+    document.getElementById('btn-action-intake')!.addEventListener('click', () => {
+      this.engine.triggerIntake();
+    });
+    document.getElementById('btn-action-speaker')!.addEventListener('click', () => {
+      this.engine.triggerShootSpeaker();
+    });
+    document.getElementById('btn-action-amp')!.addEventListener('click', () => {
+      this.engine.triggerScoreAmp();
     });
 
     // CAD File input
@@ -310,14 +414,115 @@ export class HudController {
     this.setTrainingDrawerOpen(!this.trainingDrawerOpen);
   }
 
+  public setMatchPanelOpen(open: boolean): void {
+    this.matchPanelOpen = open;
+    this.matchPanelEl.classList.toggle('hidden', !open);
+    this.matchPanelBtnEl.classList.toggle('active', open);
+    // Keep right column sleek and never overlapping bottom bar on 1280x720
+    if (open && !this.cadBodyEl.classList.contains('collapsed')) {
+      this.cadBodyEl.classList.add('collapsed');
+      this.cadToggleBtnEl.textContent = 'CAD Import ▸';
+    }
+    this.renderMatchHud(this.engine.getMatchState(), this.engine.training.getActiveId() !== 'free');
+  }
+
+  public toggleMatchPanel(): void {
+    this.setMatchPanelOpen(!this.matchPanelOpen);
+  }
+
+  public showScoreToast(message: string): void {
+    if (!message) return;
+    this.scoreToastEl.textContent = message;
+    const isPositive = message.startsWith('+');
+    this.scoreToastEl.className = `score-toast${isPositive ? ' score-positive' : ''}`;
+    if (this.toastTimer !== null) {
+      clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = setTimeout(() => {
+      this.scoreToastEl.classList.add('hidden');
+      this.toastTimer = null;
+    }, 2200);
+  }
+
   public handleEscape(): void {
     if (this.trainingDrawerOpen) {
       this.setTrainingDrawerOpen(false);
       return;
     }
+    if (this.matchPanelOpen) {
+      this.setMatchPanelOpen(false);
+      return;
+    }
     if (this.engine.training.getActiveId() !== 'free') {
       this.engine.stopScenario();
     }
+  }
+
+  private renderControlsLegend(mode: DriveMode): void {
+    if (this.lastLegendDriveMode === mode) return;
+    this.lastLegendDriveMode = mode;
+
+    if (mode === 'tank') {
+      this.controlsHintEl.innerHTML =
+        '<kbd>W</kbd>/<kbd>S</kbd> Left Track · <kbd>↑</kbd>/<kbd>↓</kbd> or <kbd>I</kbd>/<kbd>K</kbd> Right Track · ' +
+        '<kbd>Shift</kbd> Slow · <kbd>G</kbd> Mode · <kbd>Z</kbd> Intake · <kbd>X</kbd> Speaker · <kbd>C</kbd> Amp · <kbd>Space</kbd> Smart · <kbd>M</kbd> Match';
+    } else if (mode === 'arcade') {
+      this.controlsHintEl.innerHTML =
+        '<kbd>W</kbd>/<kbd>S</kbd> Throttle · <kbd>A</kbd>/<kbd>D</kbd> Turn (0° Swerve) · ' +
+        '<kbd>Shift</kbd> Slow · <kbd>G</kbd> Mode · <kbd>Z</kbd> Intake · <kbd>X</kbd> Speaker · <kbd>C</kbd> Amp · <kbd>Space</kbd> Smart · <kbd>M</kbd> Match';
+    } else {
+      this.controlsHintEl.innerHTML =
+        '<kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Drive · <kbd>Q</kbd><kbd>E</kbd> Rotate · ' +
+        '<kbd>G</kbd> Mode · <kbd>Z</kbd> Intake · <kbd>X</kbd> Speaker · <kbd>C</kbd> Amp · <kbd>Space</kbd> Smart · <kbd>M</kbd> Match · <kbd>T</kbd> Drills · <kbd>1</kbd>–<kbd>6</kbd>/<kbd>R</kbd>/<kbd>0</kbd> Cams';
+    }
+  }
+
+  private renderMatchHud(match: MatchStateSnapshot, trainingActive: boolean): void {
+    // 1. Top-right Drive Mode cycle pill
+    const driveLabel = DRIVE_MODE_LABELS[match.driveMode];
+    this.driveModeBtnEl.textContent = `${driveLabel.short} (G)`;
+
+    // 2. Drive Mode & Speed Profile segmented selectors inside Match Panel
+    for (const btn of this.driveModeSegBtns) {
+      btn.classList.toggle('active', btn.dataset.driveMode === match.driveMode);
+    }
+    for (const btn of this.speedProfileSegBtns) {
+      btn.classList.toggle('active', btn.dataset.speedProfile === match.speedProfile);
+    }
+    if (this.matchAutonSelectEl.value !== match.autonSelected) {
+      this.matchAutonSelectEl.value = match.autonSelected;
+    }
+
+    // 3. Carrying Note chip
+    this.matchCarryChipEl.textContent = match.hasGamePiece ? 'CARRYING NOTE' : 'EMPTY';
+    this.matchCarryChipEl.className = `carry-chip ${match.hasGamePiece ? 'carrying' : 'empty'}`;
+
+    // 4. Top-Center Match Scoreboard Pill (cooperates with Training Pill: only one shows at a time!)
+    const showMatchPill =
+      !trainingActive &&
+      (match.phase !== 'STANDBY' ||
+        match.totalScore > 0 ||
+        match.hasGamePiece ||
+        this.matchPanelOpen);
+    this.matchPillEl.classList.toggle('hidden', !showMatchPill);
+
+    if (showMatchPill) {
+      this.matchPhaseBadgeEl.textContent = match.phase;
+      this.matchPhaseBadgeEl.className = `phase-badge ${match.phase.toLowerCase()}`;
+      this.matchClockEl.textContent = `${match.timeRemaining.toFixed(1)}s`;
+      this.matchTotalScoreEl.textContent = String(Math.round(match.totalScore));
+      this.matchAutoScoreEl.textContent = `AUTO ${Math.round(match.autoScore)}`;
+      this.matchTeleopScoreEl.textContent = `TELEOP ${Math.round(match.teleopScore)}`;
+      this.matchSpeakerCountEl.textContent = `SPK ${Math.round(match.speakerCount)}`;
+      this.matchAmpCountEl.textContent = `AMP ${Math.round(match.ampCount)}`;
+      this.matchLeaveChipEl.classList.toggle('hidden', !match.leaveBonus);
+      this.matchNoteChipEl.classList.toggle('hidden', !match.hasGamePiece);
+      this.matchAutonStepEl.textContent =
+        match.autonStep || `${driveLabel.label} · ${match.speedProfile.toUpperCase()}`;
+    }
+
+    // 5. Dynamic bottom controls legend
+    this.renderControlsLegend(match.driveMode);
   }
 
   private medalDisplayText(medal: MedalTier): string {
@@ -487,8 +692,11 @@ export class HudController {
     this.modeBtnEl.className = `pill-btn mode-pill ${isPhys ? 'mode-physics' : 'mode-visual'}`;
 
     // 6. Field-Relative toggle
+    const isSwerveMode =
+      snap.match.driveMode === 'swerve-field' || snap.match.driveMode === 'swerve-robot';
     this.fieldRelBtnEl.textContent = snap.fieldRelative ? 'FIELD-REL (F)' : 'ROBOT-REL (F)';
     this.fieldRelBtnEl.classList.toggle('active-blue', snap.fieldRelative);
+    this.fieldRelBtnEl.classList.toggle('muted-pill', !isSwerveMode);
 
     // 7. Alliance Bumper toggle
     this.allianceBtnEl.textContent = snap.alliance === 'blue' ? 'BLUE 9721' : 'RED 9721';
@@ -542,5 +750,8 @@ export class HudController {
 
     // 10. Update Driver Training HUD Pill, Drawer & Completion Overlay
     this.renderTrainingHud(snap.training);
+
+    // 11. Update Match Scoreboard Pill, Match/Drive Panel & Dynamic Controls Legend
+    this.renderMatchHud(snap.match, snap.training.id !== 'free');
   }
 }

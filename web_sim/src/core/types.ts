@@ -2,6 +2,45 @@ import type { TrainingStateSnapshot } from '../training/trainingManager';
 
 export type SimMode = 'visual' | 'physics';
 
+export type DriveMode = 'swerve-field' | 'swerve-robot' | 'arcade' | 'tank';
+
+export type SpeedProfile = 'rookie' | 'standard' | 'turbo';
+
+export type AutonId =
+  | 'mobility'
+  | 'one-piece-score'
+  | 'two-piece-center'
+  | 'amp-side-auto';
+
+export type MatchPhase = 'STANDBY' | 'AUTON' | 'TELEOP' | 'FINISHED';
+
+export type MatchCommand =
+  | 'start-auton'
+  | 'start-match'
+  | 'start-teleop'
+  | 'standby'
+  | 'reset';
+
+export type ScoringCommand = 'intake' | 'shoot-speaker' | 'score-amp' | 'preload';
+
+export interface MatchStateSnapshot {
+  phase: MatchPhase;
+  timeRemaining: number;
+  autonSelected: AutonId;
+  autonStep: string;
+  driveMode: DriveMode;
+  speedProfile: SpeedProfile;
+  hasGamePiece: boolean;
+  totalScore: number;
+  autoScore: number;
+  teleopScore: number;
+  speakerCount: number;
+  ampCount: number;
+  leaveBonus: boolean;
+  lastEvent: string;
+  lastEventSeq: number;
+}
+
 export type CameraId =
   | 'red-left'
   | 'red-center'
@@ -57,6 +96,18 @@ export interface DriveCommand {
   /** CCW angular velocity rad/s */
   omega: number;
   fieldRelative: boolean;
+  /** Active drive mode (optional for backward compatibility) */
+  driveMode?: DriveMode;
+  /** Active speed profile (optional for backward compatibility) */
+  speedProfile?: SpeedProfile;
+  /** Arcade throttle [-1, 1] */
+  throttle?: number;
+  /** Arcade turn [-1, 1], positive = CCW (left) */
+  turn?: number;
+  /** Tank left track [-1, 1] */
+  leftTrack?: number;
+  /** Tank right track [-1, 1] */
+  rightTrack?: number;
 }
 
 export interface Vec3 {
@@ -112,4 +163,5 @@ export interface SimStateSnapshot {
   };
   gamePieces: GamePieceSnapshot[];
   training: TrainingStateSnapshot;
+  match: MatchStateSnapshot;
 }

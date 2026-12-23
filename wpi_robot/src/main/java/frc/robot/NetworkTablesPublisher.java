@@ -16,16 +16,23 @@ import edu.wpi.first.networktables.StringSubscriber;
 /**
  * NT4 v4.1 WebSocket server/client bridge implementing the locked /sim/ contract.
  *
- * <p>Published at 50 Hz:
+ * <p>Published at 50 Hz (32 topics = 17 core + 15 multi-drive/match/scoring):
  * <ul>
- *   <li>/sim/robot/x, y, heading (deg CCW+), vx, vy, omega (deg/s), fieldRelative, mode, heartbeat</li>
+ *   <li>/sim/robot/x, y, heading (deg CCW+), vx, vy, omega (deg/s), fieldRelative, mode, heartbeat,
+ *       driveMode, speedProfile</li>
  *   <li>/sim/modules/0..3/angle (deg CCW+), speed (m/s)</li>
+ *   <li>/sim/match/phase, timeRemaining, autonSelected, autonStep</li>
+ *   <li>/sim/scoring/hasGamePiece, totalScore, autoScore, teleopScore, speakerCount, ampCount,
+ *       leaveBonus, lastEvent, lastEventSeq</li>
  * </ul>
  *
- * <p>Subscribed from web_sim / unity_sim / test clients:
+ * <p>Subscribed from web_sim / unity_sim / test clients (20 topics):
  * <ul>
- *   <li>/sim/input/vx, vy, omega (rad/s), fieldRelative</li>
- *   <li>/sim/control/reset, resetX, resetY, resetHeading (deg), mode</li>
+ *   <li>/sim/input/vx, vy, omega (rad/s), fieldRelative, leftTrack, rightTrack, throttle, turn</li>
+ *   <li>/sim/control/reset, resetX, resetY, resetHeading (deg), mode, driveMode, speedProfile</li>
+ *   <li>/sim/auton/selected</li>
+ *   <li>/sim/match/command, commandSeq</li>
+ *   <li>/sim/scoring/command, commandSeq</li>
  * </ul>
  */
 public class NetworkTablesPublisher implements AutoCloseable {
@@ -34,12 +41,33 @@ public class NetworkTablesPublisher implements AutoCloseable {
         public final double vyMetersPerSec;
         public final double omegaRadPerSec;
         public final boolean fieldRelative;
+        public final double leftTrack;
+        public final double rightTrack;
+        public final double throttle;
+        public final double turn;
 
         public DriveInput(double vxMetersPerSec, double vyMetersPerSec, double omegaRadPerSec, boolean fieldRelative) {
+            this(vxMetersPerSec, vyMetersPerSec, omegaRadPerSec, fieldRelative, 0.0, 0.0, 0.0, 0.0);
+        }
+
+        public DriveInput(
+            double vxMetersPerSec,
+            double vyMetersPerSec,
+            double omegaRadPerSec,
+            boolean fieldRelative,
+            double leftTrack,
+            double rightTrack,
+            double throttle,
+            double turn
+        ) {
             this.vxMetersPerSec = vxMetersPerSec;
             this.vyMetersPerSec = vyMetersPerSec;
             this.omegaRadPerSec = omegaRadPerSec;
             this.fieldRelative = fieldRelative;
+            this.leftTrack = leftTrack;
+            this.rightTrack = rightTrack;
+            this.throttle = throttle;
+            this.turn = turn;
         }
     }
 
@@ -57,6 +85,16 @@ public class NetworkTablesPublisher implements AutoCloseable {
         }
     }
 
+    public static final class SequencedCommand {
+        public final String command;
+        public final double seq;
+
+        public SequencedCommand(String command, double seq) {
+            this.command = command != null ? command : "";
+            this.seq = seq;
+        }
+    }
+
     private final NetworkTableInstance m_inst;
     private final boolean m_isClientMode;
     private final String m_serverHost;
@@ -64,7 +102,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
     private final int m_nt3Port;
     private final int m_nt4Port;
 
-    // 50 Hz telemetry publishers
+    // 50 Hz core robot & module telemetry publishers (17 topics)
     private final DoublePublisher m_robotXPub;
     private final DoublePublisher m_robotYPub;
     private final DoublePublisher m_robotHeadingPub;
@@ -77,16 +115,46 @@ public class NetworkTablesPublisher implements AutoCloseable {
     private final DoublePublisher[] m_moduleAnglePubs = new DoublePublisher[4];
     private final DoublePublisher[] m_moduleSpeedPubs = new DoublePublisher[4];
 
-    // Client input & control subscribers
+    // 50 Hz multi-drive, match & scoring telemetry publishers (15 topics)
+    private final StringPublisher m_robotDriveModePub;
+    private final StringPublisher m_robotSpeedProfilePub;
+    private final StringPublisher m_matchPhasePub;
+    private final DoublePublisher m_matchTimeRemainingPub;
+    private final StringPublisher m_matchAutonSelectedPub;
+    private final StringPublisher m_matchAutonStepPub;
+    private final BooleanPublisher m_scoringHasGamePiecePub;
+    private final DoublePublisher m_scoringTotalScorePub;
+    private final DoublePublisher m_scoringAutoScorePub;
+    private final DoublePublisher m_scoringTeleopScorePub;
+    private final DoublePublisher m_scoringSpeakerCountPub;
+    private final DoublePublisher m_scoringAmpCountPub;
+    private final BooleanPublisher m_scoringLeaveBonusPub;
+    private final StringPublisher m_scoringLastEventPub;
+    private final DoublePublisher m_scoringLastEventSeqPub;
+
+    // Client input & control subscribers (9 existing + 11 new = 20 topics)
     private final DoubleSubscriber m_inputVxSub;
     private final DoubleSubscriber m_inputVySub;
     private final DoubleSubscriber m_inputOmegaSub;
     private final BooleanSubscriber m_inputFieldRelativeSub;
+    private final DoubleSubscriber m_inputLeftTrackSub;
+    private final DoubleSubscriber m_inputRightTrackSub;
+    private final DoubleSubscriber m_inputThrottleSub;
+    private final DoubleSubscriber m_inputTurnSub;
+
     private final DoubleSubscriber m_controlResetSub;
     private final DoubleSubscriber m_controlResetXSub;
     private final DoubleSubscriber m_controlResetYSub;
     private final DoubleSubscriber m_controlResetHeadingSub;
     private final StringSubscriber m_controlModeSub;
+    private final StringSubscriber m_controlDriveModeSub;
+    private final StringSubscriber m_controlSpeedProfileSub;
+
+    private final StringSubscriber m_autonSelectedSub;
+    private final StringSubscriber m_matchCommandSub;
+    private final DoubleSubscriber m_matchCommandSeqSub;
+    private final StringSubscriber m_scoringCommandSub;
+    private final DoubleSubscriber m_scoringCommandSeqSub;
 
     /**
      * Creates a publisher using the default NetworkTableInstance configured from environment variables:
@@ -143,7 +211,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
         PubSubOption rate50Hz = PubSubOption.periodic(Constants.Simulation.kUpdatePeriodSeconds);
         PubSubOption sendAll = PubSubOption.sendAll(true);
 
-        // Robot telemetry publishers
+        // Core robot telemetry publishers
         m_robotXPub = simTable.getDoubleTopic("robot/x").publish(rate50Hz);
         m_robotYPub = simTable.getDoubleTopic("robot/y").publish(rate50Hz);
         m_robotHeadingPub = simTable.getDoubleTopic("robot/heading").publish(rate50Hz);
@@ -154,18 +222,44 @@ public class NetworkTablesPublisher implements AutoCloseable {
         m_robotModePub = simTable.getStringTopic("robot/mode").publish(rate50Hz);
         m_robotHeartbeatPub = simTable.getDoubleTopic("robot/heartbeat").publish(rate50Hz, sendAll);
 
+        // Multi-drive publishers
+        m_robotDriveModePub = simTable.getStringTopic("robot/driveMode").publish(rate50Hz);
+        m_robotSpeedProfilePub = simTable.getStringTopic("robot/speedProfile").publish(rate50Hz);
+
         // Swerve module publishers (0=FL, 1=FR, 2=BL, 3=BR)
         for (int i = 0; i < 4; i++) {
             m_moduleAnglePubs[i] = simTable.getDoubleTopic("modules/" + i + "/angle").publish(rate50Hz);
             m_moduleSpeedPubs[i] = simTable.getDoubleTopic("modules/" + i + "/speed").publish(rate50Hz);
         }
 
-        // Client input & control subscribers
+        // Match publishers
+        m_matchPhasePub = simTable.getStringTopic("match/phase").publish(rate50Hz);
+        m_matchTimeRemainingPub = simTable.getDoubleTopic("match/timeRemaining").publish(rate50Hz);
+        m_matchAutonSelectedPub = simTable.getStringTopic("match/autonSelected").publish(rate50Hz);
+        m_matchAutonStepPub = simTable.getStringTopic("match/autonStep").publish(rate50Hz);
+
+        // Scoring publishers
+        m_scoringHasGamePiecePub = simTable.getBooleanTopic("scoring/hasGamePiece").publish(rate50Hz);
+        m_scoringTotalScorePub = simTable.getDoubleTopic("scoring/totalScore").publish(rate50Hz);
+        m_scoringAutoScorePub = simTable.getDoubleTopic("scoring/autoScore").publish(rate50Hz);
+        m_scoringTeleopScorePub = simTable.getDoubleTopic("scoring/teleopScore").publish(rate50Hz);
+        m_scoringSpeakerCountPub = simTable.getDoubleTopic("scoring/speakerCount").publish(rate50Hz);
+        m_scoringAmpCountPub = simTable.getDoubleTopic("scoring/ampCount").publish(rate50Hz);
+        m_scoringLeaveBonusPub = simTable.getBooleanTopic("scoring/leaveBonus").publish(rate50Hz);
+        m_scoringLastEventPub = simTable.getStringTopic("scoring/lastEvent").publish(rate50Hz, sendAll);
+        m_scoringLastEventSeqPub = simTable.getDoubleTopic("scoring/lastEventSeq").publish(rate50Hz, sendAll);
+
+        // Client drive input subscribers
         m_inputVxSub = simTable.getDoubleTopic("input/vx").subscribe(0.0, rate50Hz);
         m_inputVySub = simTable.getDoubleTopic("input/vy").subscribe(0.0, rate50Hz);
         m_inputOmegaSub = simTable.getDoubleTopic("input/omega").subscribe(0.0, rate50Hz);
         m_inputFieldRelativeSub = simTable.getBooleanTopic("input/fieldRelative").subscribe(true, rate50Hz);
+        m_inputLeftTrackSub = simTable.getDoubleTopic("input/leftTrack").subscribe(0.0, rate50Hz);
+        m_inputRightTrackSub = simTable.getDoubleTopic("input/rightTrack").subscribe(0.0, rate50Hz);
+        m_inputThrottleSub = simTable.getDoubleTopic("input/throttle").subscribe(0.0, rate50Hz);
+        m_inputTurnSub = simTable.getDoubleTopic("input/turn").subscribe(0.0, rate50Hz);
 
+        // Client control subscribers
         m_controlResetSub = simTable.getDoubleTopic("control/reset").subscribe(0.0, rate50Hz);
         m_controlResetXSub = simTable.getDoubleTopic("control/resetX")
             .subscribe(Constants.Field.kDefaultStartX, rate50Hz);
@@ -175,6 +269,18 @@ public class NetworkTablesPublisher implements AutoCloseable {
             .subscribe(Constants.Field.kDefaultStartHeadingDeg, rate50Hz);
         m_controlModeSub = simTable.getStringTopic("control/mode")
             .subscribe(Constants.Simulation.kModeVisual, rate50Hz);
+        m_controlDriveModeSub = simTable.getStringTopic("control/driveMode")
+            .subscribe(DriveMode.SWERVE_FIELD.getWireName(), rate50Hz);
+        m_controlSpeedProfileSub = simTable.getStringTopic("control/speedProfile")
+            .subscribe(SpeedProfile.STANDARD.getWireName(), rate50Hz);
+
+        // Auton, Match & Scoring command subscribers
+        m_autonSelectedSub = simTable.getStringTopic("auton/selected")
+            .subscribe(AutonEngine.kRoutineTwoPieceCenter, rate50Hz);
+        m_matchCommandSub = simTable.getStringTopic("match/command").subscribe("", rate50Hz);
+        m_matchCommandSeqSub = simTable.getDoubleTopic("match/commandSeq").subscribe(0.0, rate50Hz);
+        m_scoringCommandSub = simTable.getStringTopic("scoring/command").subscribe("", rate50Hz);
+        m_scoringCommandSeqSub = simTable.getDoubleTopic("scoring/commandSeq").subscribe(0.0, rate50Hz);
     }
 
     public boolean isClientMode() {
@@ -198,7 +304,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
     }
 
     /**
-     * Publishes full robot state and all 4 swerve modules, then flushes immediately for 50 Hz delivery.
+     * Backward-compatible 8-argument publishAll overload.
      */
     public void publishAll(
         Pose2d pose,
@@ -218,6 +324,53 @@ public class NetworkTablesPublisher implements AutoCloseable {
         m_robotModePub.set(mode);
         m_robotHeartbeatPub.set(heartbeatSeconds);
         publishModules(moduleStates);
+        m_inst.flush();
+    }
+
+    /**
+     * Publishes full 50 Hz robot telemetry, swerve modules, multi-drive config, match state,
+     * and scoring telemetry, then flushes immediately.
+     */
+    public void publishAll(
+        Pose2d pose,
+        double vxMetersPerSec,
+        double vyMetersPerSec,
+        double omegaRadPerSec,
+        boolean fieldRelative,
+        String mode,
+        double heartbeatSeconds,
+        SwerveModuleState[] moduleStates,
+        DriveMode driveMode,
+        SpeedProfile speedProfile,
+        MatchScoringEngine matchEngine,
+        AutonEngine autonEngine
+    ) {
+        publishPose(pose);
+        m_robotVxPub.set(vxMetersPerSec);
+        m_robotVyPub.set(vyMetersPerSec);
+        m_robotOmegaPub.set(Units.radiansToDegrees(omegaRadPerSec));
+        m_robotFieldRelativePub.set(fieldRelative);
+        m_robotModePub.set(mode);
+        m_robotHeartbeatPub.set(heartbeatSeconds);
+        m_robotDriveModePub.set(driveMode.getWireName());
+        m_robotSpeedProfilePub.set(speedProfile.getWireName());
+        publishModules(moduleStates);
+
+        m_matchPhasePub.set(matchEngine.getPhaseWireName());
+        m_matchTimeRemainingPub.set(matchEngine.getTimeRemainingSeconds());
+        m_matchAutonSelectedPub.set(autonEngine.getSelectedRoutineId());
+        m_matchAutonStepPub.set(autonEngine.getCurrentStepLabel());
+
+        m_scoringHasGamePiecePub.set(matchEngine.hasGamePiece());
+        m_scoringTotalScorePub.set(matchEngine.getTotalScore());
+        m_scoringAutoScorePub.set(matchEngine.getAutoScore());
+        m_scoringTeleopScorePub.set(matchEngine.getTeleopScore());
+        m_scoringSpeakerCountPub.set(matchEngine.getSpeakerCount());
+        m_scoringAmpCountPub.set(matchEngine.getAmpCount());
+        m_scoringLeaveBonusPub.set(matchEngine.hasLeaveBonus());
+        m_scoringLastEventPub.set(matchEngine.getLastEvent());
+        m_scoringLastEventSeqPub.set(matchEngine.getLastEventSeq());
+
         m_inst.flush();
     }
 
@@ -244,7 +397,73 @@ public class NetworkTablesPublisher implements AutoCloseable {
         double vy = m_inputVySub.getTopic().exists() ? sanitizeFinite(m_inputVySub.get(0.0)) : 0.0;
         double omega = m_inputOmegaSub.getTopic().exists() ? sanitizeFinite(m_inputOmegaSub.get(0.0)) : 0.0;
         boolean fieldRelative = m_inputFieldRelativeSub.get(true);
-        return new DriveInput(vx, vy, omega, fieldRelative);
+        double leftTrack = m_inputLeftTrackSub.getTopic().exists() ? sanitizeFinite(m_inputLeftTrackSub.get(0.0)) : 0.0;
+        double rightTrack = m_inputRightTrackSub.getTopic().exists()
+            ? sanitizeFinite(m_inputRightTrackSub.get(0.0))
+            : 0.0;
+        double throttle = m_inputThrottleSub.getTopic().exists() ? sanitizeFinite(m_inputThrottleSub.get(0.0)) : 0.0;
+        double turn = m_inputTurnSub.getTopic().exists() ? sanitizeFinite(m_inputTurnSub.get(0.0)) : 0.0;
+        return new DriveInput(vx, vy, omega, fieldRelative, leftTrack, rightTrack, throttle, turn);
+    }
+
+    /**
+     * Returns the value of /sim/input/fieldRelative if a client has published it, else null.
+     */
+    public Boolean readInputFieldRelativeIfExists() {
+        if (!m_inputFieldRelativeSub.getTopic().exists()) {
+            return null;
+        }
+        return m_inputFieldRelativeSub.get(true);
+    }
+
+    /**
+     * Returns the raw string on /sim/control/driveMode if a client has published it, else null.
+     */
+    public String readDriveModeRawIfExists() {
+        if (!m_controlDriveModeSub.getTopic().exists()) {
+            return null;
+        }
+        return m_controlDriveModeSub.get("");
+    }
+
+    /**
+     * Reads /sim/control/speedProfile and validates it against known SpeedProfile wire names.
+     */
+    public SpeedProfile readSpeedProfile(SpeedProfile currentProfile) {
+        if (!m_controlSpeedProfileSub.getTopic().exists()) {
+            return currentProfile;
+        }
+        return SpeedProfile.fromWireName(m_controlSpeedProfileSub.get(""), currentProfile);
+    }
+
+    /**
+     * Reads /sim/auton/selected if published, else returns null.
+     */
+    public String readAutonSelectedIfExists() {
+        if (!m_autonSelectedSub.getTopic().exists()) {
+            return null;
+        }
+        return m_autonSelectedSub.get("");
+    }
+
+    /**
+     * Reads the current /sim/match/command and monotonic /sim/match/commandSeq.
+     */
+    public SequencedCommand readMatchCommand() {
+        double seq = m_matchCommandSeqSub.getTopic().exists() ? sanitizeFinite(m_matchCommandSeqSub.get(0.0)) : 0.0;
+        String cmd = m_matchCommandSub.getTopic().exists() ? m_matchCommandSub.get("") : "";
+        return new SequencedCommand(cmd, seq);
+    }
+
+    /**
+     * Reads the current /sim/scoring/command and monotonic /sim/scoring/commandSeq.
+     */
+    public SequencedCommand readScoringCommand() {
+        double seq = m_scoringCommandSeqSub.getTopic().exists()
+            ? sanitizeFinite(m_scoringCommandSeqSub.get(0.0))
+            : 0.0;
+        String cmd = m_scoringCommandSub.getTopic().exists() ? m_scoringCommandSub.get("") : "";
+        return new SequencedCommand(cmd, seq);
     }
 
     /**
@@ -289,19 +508,46 @@ public class NetworkTablesPublisher implements AutoCloseable {
         m_robotFieldRelativePub.close();
         m_robotModePub.close();
         m_robotHeartbeatPub.close();
+        m_robotDriveModePub.close();
+        m_robotSpeedProfilePub.close();
         for (int i = 0; i < 4; i++) {
             m_moduleAnglePubs[i].close();
             m_moduleSpeedPubs[i].close();
         }
+        m_matchPhasePub.close();
+        m_matchTimeRemainingPub.close();
+        m_matchAutonSelectedPub.close();
+        m_matchAutonStepPub.close();
+        m_scoringHasGamePiecePub.close();
+        m_scoringTotalScorePub.close();
+        m_scoringAutoScorePub.close();
+        m_scoringTeleopScorePub.close();
+        m_scoringSpeakerCountPub.close();
+        m_scoringAmpCountPub.close();
+        m_scoringLeaveBonusPub.close();
+        m_scoringLastEventPub.close();
+        m_scoringLastEventSeqPub.close();
+
         m_inputVxSub.close();
         m_inputVySub.close();
         m_inputOmegaSub.close();
         m_inputFieldRelativeSub.close();
+        m_inputLeftTrackSub.close();
+        m_inputRightTrackSub.close();
+        m_inputThrottleSub.close();
+        m_inputTurnSub.close();
         m_controlResetSub.close();
         m_controlResetXSub.close();
         m_controlResetYSub.close();
         m_controlResetHeadingSub.close();
         m_controlModeSub.close();
+        m_controlDriveModeSub.close();
+        m_controlSpeedProfileSub.close();
+        m_autonSelectedSub.close();
+        m_matchCommandSub.close();
+        m_matchCommandSeqSub.close();
+        m_scoringCommandSub.close();
+        m_scoringCommandSeqSub.close();
     }
 
     private static double sanitizeFinite(double value) {

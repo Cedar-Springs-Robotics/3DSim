@@ -61,6 +61,7 @@ export class PhysicsWorld {
   private scenarioConeBodies: RAPIER.RigidBody[] = [];
   private scenarioDefenders = new Map<string, RAPIER.RigidBody>();
   private scenarioPieces: GamePieceBody[] = [];
+  private hiddenPieceIds = new Set<string>();
   private defaultPiecesActive = true;
   private mode: SimMode = 'visual';
 
@@ -253,6 +254,7 @@ export class PhysicsWorld {
   }
 
   public resetGamePieces(): void {
+    this.hiddenPieceIds.clear();
     if (!this.initialized) return;
     for (const p of this.pieces) {
       if (!this.defaultPiecesActive) {
@@ -267,6 +269,32 @@ export class PhysicsWorld {
       p.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
       p.body.wakeUp();
     }
+  }
+
+  public hideGamePiece(id: string): void {
+    this.hiddenPieceIds.add(id);
+    if (!this.initialized) return;
+    const piece = this.pieces.find((p) => p.id === id);
+    if (!piece) return;
+    piece.body.setEnabled(false);
+    piece.body.setTranslation({ x: piece.spawnThree.x, y: -10, z: piece.spawnThree.z }, true);
+  }
+
+  public restoreGamePiece(id: string): void {
+    this.hiddenPieceIds.delete(id);
+    if (!this.initialized || !this.defaultPiecesActive) return;
+    const piece = this.pieces.find((p) => p.id === id);
+    if (!piece) return;
+    piece.body.setEnabled(true);
+    piece.body.setTranslation(piece.spawnThree, true);
+    piece.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+    piece.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    piece.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    piece.body.wakeUp();
+  }
+
+  public isGamePieceActive(id: string): boolean {
+    return this.defaultPiecesActive && !this.hiddenPieceIds.has(id);
   }
 
   /**
