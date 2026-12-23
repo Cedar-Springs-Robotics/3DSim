@@ -274,4 +274,56 @@ describe('NT4 v4.1 protocol codec & client', () => {
     client.dispose();
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it('announces subscribe and publish JSON batches before notifying connected listeners', () => {
+    const sent: Array<string | Uint8Array> = [];
+    const origWS = globalThis.WebSocket;
+
+    class MockWebSocket {
+      static readonly OPEN = 1;
+      readyState = 1;
+      binaryType = 'blob';
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      send(data: string | Uint8Array): void {
+        sent.push(data);
+      }
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+
+    let createdSocket: MockWebSocket | null = null;
+    (globalThis as unknown as { WebSocket: unknown }).WebSocket = class extends MockWebSocket {
+      constructor() {
+        super();
+        createdSocket = this;
+      }
+    };
+
+    try {
+      const client = new Nt4Client('ws://127.0.0.1:5810/nt/test', (connected) => {
+        if (connected) {
+          client.publishMode('visual');
+        }
+      });
+      client.start();
+      expect(createdSocket).not.toBeNull();
+      createdSocket!.onopen?.();
+
+      // Frame 0: subscribe JSON, Frame 1: publish batch JSON, Frame 2: RTT sync, Frame 3: publishMode binary
+      expect(typeof sent[0]).toBe('string');
+      expect(JSON.parse(sent[0] as string)[0].method).toBe('subscribe');
+      expect(typeof sent[1]).toBe('string');
+      expect(JSON.parse(sent[1] as string)[0].method).toBe('publish');
+      expect(sent[2]).toBeInstanceOf(Uint8Array);
+      expect(sent[3]).toBeInstanceOf(Uint8Array);
+
+      client.dispose();
+    } finally {
+      (globalThis as unknown as { WebSocket: unknown }).WebSocket = origWS;
+    }
+  });
 });

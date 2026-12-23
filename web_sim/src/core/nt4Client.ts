@@ -576,7 +576,6 @@ export class Nt4Client {
       this.topicValues.clear();
       this.hasTimeSync = false;
       this.lastSentTimestampUs = 0;
-      this.setConnected(true);
 
       // 1. Subscribe to all `/sim/` topics at 50 Hz
       this.safeSend(
@@ -584,7 +583,7 @@ export class Nt4Client {
         buildSubscribeMessage(['/sim/'], 1, { prefix: true, all: false, periodic: 0.02 }),
       );
 
-      // 2. Announce all client publishers in one JSON batch
+      // 2. Announce all client publishers in one JSON batch BEFORE firing connected listeners
       const publishBatch = Array.from(this.publishers.values()).map((pub) => ({
         method: 'publish',
         params: {
@@ -599,6 +598,9 @@ export class Nt4Client {
       // 3. Kick off NT4 RTT timestamp sync
       this.sendTimestampSync();
       this.syncTimer = setInterval(() => this.sendTimestampSync(), 5000);
+
+      // 4. Notify listeners only after subscribe + publish announcements are on the wire
+      this.setConnected(true);
     };
 
     socket.onmessage = (event: MessageEvent) => {
