@@ -531,13 +531,16 @@ button:disabled {
 }
 
 .pill-btn.training-btn {
-  background: rgba(14, 165, 233, 0.22);
-  border-color: rgba(56, 189, 248, 0.65);
-  color: #e0f2fe;
+  background: rgba(15, 23, 42, 0.88);
+  border-color: rgba(148, 163, 184, 0.32);
+  color: #f1f5f9;
 }
 
-.pill-btn.training-btn:hover {
-  background: rgba(14, 165, 233, 0.34);
+.pill-btn.training-btn:hover,
+.pill-btn.training-btn.active {
+  background: rgba(14, 165, 233, 0.24);
+  border-color: var(--accent-primary);
+  color: #e0f2fe;
 }
 
 .hidden {

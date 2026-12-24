@@ -114,6 +114,7 @@ export class HudController {
   private swerveLabels: HTMLElement[] = [];
 
   // Training Drills HUD elements
+  private trainingDrawerBtnEl!: HTMLButtonElement;
   private trainingDrawerBackdropEl!: HTMLElement;
   private trainingGridEl!: HTMLElement;
   private trainingEmptyEl!: HTMLElement;
@@ -264,6 +265,7 @@ export class HudController {
     }
 
     // Bind Training Drills HUD & Drawer elements
+    this.trainingDrawerBtnEl = document.getElementById('btn-training-drawer') as HTMLButtonElement;
     this.trainingDrawerBackdropEl = document.getElementById('training-drawer-backdrop')!;
     this.trainingGridEl = document.getElementById('training-scenario-grid')!;
     this.trainingEmptyEl = document.getElementById('training-empty-state')!;
@@ -767,7 +769,7 @@ export class HudController {
     );
 
     // Training Drills Drawer, Filter Bar & Pill controls
-    document.getElementById('btn-training-drawer')!.addEventListener(
+    this.trainingDrawerBtnEl.addEventListener(
       'click',
       () => {
         this.toggleTrainingDrawer();
@@ -1128,10 +1130,18 @@ export class HudController {
     }
   }
 
+  private syncTrainingButtonState(isDrillActive = this.engine.training.getActiveId() !== 'free'): void {
+    const isActive = this.trainingDrawerOpen || isDrillActive;
+    this.trainingDrawerBtnEl.classList.toggle('active', isActive);
+    this.trainingDrawerBtnEl.setAttribute('aria-pressed', String(isActive));
+    this.trainingDrawerBtnEl.setAttribute('aria-expanded', String(this.trainingDrawerOpen));
+  }
+
   public setTrainingDrawerOpen(open: boolean): void {
     const wasOpen = this.trainingDrawerOpen;
     this.trainingDrawerOpen = open;
     this.trainingDrawerBackdropEl.classList.toggle('hidden', !open);
+    this.syncTrainingButtonState();
     if (open && !wasOpen) {
       const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       this.lastFocusedBeforeDrawer = activeEl;
@@ -1406,6 +1416,7 @@ export class HudController {
 
   private renderTrainingHud(training: TrainingStateSnapshot, ghost: GhostStateSnapshot): void {
     const isActive = training.id !== 'free';
+    this.syncTrainingButtonState(isActive);
     this.trainingActivePillEl.classList.toggle('hidden', !isActive);
 
     if (isActive) {
