@@ -25,7 +25,8 @@ namespace FrcSim.Tests
         [Fact]
         public void DriveMode_ParseFallbackUnderscoreNormalizationAndCycleOrder_WorkCleanly()
         {
-            Assert.Equal(DriveMode.SwerveField, DriveModeUtil.ParseNtString(null));
+            Assert.Equal(DriveMode.SwerveRobot, DriveModeUtil.ParseNtString(null));
+            Assert.Equal(DriveMode.SwerveRobot, new MatchScoringState().DriveMode);
             Assert.Equal(DriveMode.SwerveField, DriveModeUtil.ParseNtString("swerve_field"));
             Assert.Equal(DriveMode.SwerveRobot, DriveModeUtil.ParseNtString("SWERVE_ROBOT"));
             Assert.Equal(DriveMode.Tank, DriveModeUtil.ParseNtString("unknown-mode", DriveMode.Tank));

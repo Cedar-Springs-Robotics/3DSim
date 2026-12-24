@@ -198,32 +198,14 @@
               Training (T)
             </button>
             <button
-              id="btn-drive-mode"
-              type="button"
-              class="pill-btn drive-mode-btn"
-              title="Drive Type: Swerve — Cycle Swerve / Arcade / Tank (G)"
-            >
-              SWERVE (G)
-            </button>
-            <button
-              id="btn-field-rel"
-              type="button"
-              class="pill-btn active-blue"
-              title="Reference Frame: Field-Relative — Switch to Robot-Relative (F)"
-              aria-pressed="true"
-              aria-disabled="false"
-            >
-              FIELD-REL (F)
-            </button>
-            <button
               id="btn-bot-config"
               type="button"
               class="pill-btn config-btn"
-              title="Bot Config, Drive &amp; CAD Settings (B)"
+              title="Bot Config &amp; Settings (B)"
               aria-pressed="false"
               aria-expanded="false"
             >
-              Bot Config (B)
+              Config (B)
             </button>
             <button
               id="btn-minimap-toggle"
@@ -270,8 +252,8 @@
             <div class="match-section">
               <span class="match-section-label">Drivetrain Type <kbd>G</kbd></span>
               <div class="seg-grid-2" id="drive-mode-group">
-                <button type="button" class="seg-btn drive-mode-choice active" data-drive-mode="swerve-field">Swerve Field</button>
-                <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="swerve-robot">Swerve Robot</button>
+                <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="swerve-field">Swerve Field</button>
+                <button type="button" class="seg-btn drive-mode-choice active" data-drive-mode="swerve-robot">Swerve Robot</button>
                 <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="arcade">Arcade</button>
                 <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="tank">Tank</button>
               </div>
@@ -449,7 +431,7 @@
     <!-- Feature 1: Mobile / Tablet Virtual Touch Joysticks & Action Pad -->
     <div class="touch-controls-overlay hidden" id="touch-controls-overlay" aria-label="Virtual Touch Controls">
       <div class="touch-stick-cluster left">
-        <span class="touch-stick-label" id="touch-label-left">STRAFE (FLD)</span>
+        <span class="touch-stick-label" id="touch-label-left">STRAFE (RBT)</span>
         <div class="touch-stick-zone" id="touch-stick-left" role="application" aria-label="Left Virtual Joystick">
           <div class="touch-stick-deadzone"></div>
           <div class="touch-stick-nub" id="touch-nub-left"></div>

@@ -265,7 +265,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
         m_inputVySub = track(simTable.getDoubleTopic("input/vy").subscribe(0.0, rate50Hz));
         m_inputOmegaSub = track(simTable.getDoubleTopic("input/omega").subscribe(0.0, rate50Hz));
         m_inputFieldRelativeSub = track(
-            simTable.getBooleanTopic("input/fieldRelative").subscribe(true, rate50Hz, keepDuplicates, sendAll)
+            simTable.getBooleanTopic("input/fieldRelative").subscribe(false, rate50Hz, keepDuplicates, sendAll)
         );
         m_inputLeftTrackSub = track(simTable.getDoubleTopic("input/leftTrack").subscribe(0.0, rate50Hz));
         m_inputRightTrackSub = track(simTable.getDoubleTopic("input/rightTrack").subscribe(0.0, rate50Hz));
@@ -289,7 +289,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
         );
         m_controlDriveModeSub = track(
             simTable.getStringTopic("control/driveMode")
-                .subscribe(DriveMode.SWERVE_FIELD.getWireName(), rate50Hz, keepDuplicates, sendAll)
+                .subscribe(DriveMode.SWERVE_ROBOT.getWireName(), rate50Hz, keepDuplicates, sendAll)
         );
         m_controlSpeedProfileSub = track(
             simTable.getStringTopic("control/speedProfile")
@@ -405,7 +405,7 @@ public class NetworkTablesPublisher implements AutoCloseable {
         double vx = m_inputVxSub.getTopic().exists() ? sanitizeFinite(m_inputVxSub.get(0.0), 0.0) : 0.0;
         double vy = m_inputVySub.getTopic().exists() ? sanitizeFinite(m_inputVySub.get(0.0), 0.0) : 0.0;
         double omega = m_inputOmegaSub.getTopic().exists() ? sanitizeFinite(m_inputOmegaSub.get(0.0), 0.0) : 0.0;
-        boolean fieldRelative = m_inputFieldRelativeSub.get(true);
+        boolean fieldRelative = m_inputFieldRelativeSub.get(false);
         double leftTrack = m_inputLeftTrackSub.getTopic().exists()
             ? sanitizeFinite(m_inputLeftTrackSub.get(0.0), 0.0)
             : 0.0;

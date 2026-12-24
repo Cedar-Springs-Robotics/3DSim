@@ -123,7 +123,7 @@ export class LocalMatchEngine {
   private autonStepTimer = 0;
   private autonActionDone = false;
 
-  private driveMode: DriveMode = 'swerve-field';
+  private driveMode: DriveMode = 'swerve-robot';
   private speedProfile: SpeedProfile = 'standard';
 
   private hasGamePiece = false;

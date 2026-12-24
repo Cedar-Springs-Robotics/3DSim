@@ -35,7 +35,7 @@ export class TouchControlsOverlay {
   private abort = new AbortController();
   private visible = false;
   private slowActive = false;
-  private currentDriveMode: DriveMode = 'swerve-field';
+  private currentDriveMode: DriveMode = 'swerve-robot';
 
   private left: StickState = { pointerId: null, x: 0, y: 0 };
   private right: StickState = { pointerId: null, x: 0, y: 0 };
@@ -60,7 +60,7 @@ export class TouchControlsOverlay {
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(pointer: coarse)').matches;
     this.setVisible(isCoarse);
-    this.setDriveMode('swerve-field');
+    this.setDriveMode('swerve-robot');
   }
 
   public isVisible(): boolean {

@@ -90,8 +90,8 @@ export function sanitizeGamepadCalibration(
  */
 export class InputManager {
   private pressedKeys = new Set<string>();
-  private driveMode: DriveMode = 'swerve-field';
-  private lastSwerveMode: 'swerve-field' | 'swerve-robot' = 'swerve-field';
+  private driveMode: DriveMode = 'swerve-robot';
+  private lastSwerveMode: 'swerve-field' | 'swerve-robot' = 'swerve-robot';
   private speedProfile: SpeedProfile = 'standard';
 
   private overrideSwerve: { vx: number; vy: number; omega: number } | null = null;

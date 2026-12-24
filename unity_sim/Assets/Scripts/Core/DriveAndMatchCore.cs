@@ -49,11 +49,11 @@ namespace FrcSim.Core
                 case DriveMode.SwerveRobot: return SwerveRobotId;
                 case DriveMode.Arcade: return ArcadeId;
                 case DriveMode.Tank: return TankId;
-                default: return SwerveFieldId;
+                default: return SwerveRobotId;
             }
         }
 
-        public static DriveMode ParseNtString(string value, DriveMode fallback = DriveMode.SwerveField)
+        public static DriveMode ParseNtString(string value, DriveMode fallback = DriveMode.SwerveRobot)
         {
             if (string.IsNullOrWhiteSpace(value))
             {
@@ -98,7 +98,7 @@ namespace FrcSim.Core
                 case DriveMode.SwerveRobot: return DriveMode.Arcade;
                 case DriveMode.Arcade: return DriveMode.Tank;
                 case DriveMode.Tank: return DriveMode.SwerveField;
-                default: return DriveMode.SwerveField;
+                default: return DriveMode.SwerveRobot;
             }
         }
 
@@ -110,7 +110,7 @@ namespace FrcSim.Core
                 case DriveMode.SwerveRobot: return "Swerve (Robot-Rel)";
                 case DriveMode.Arcade: return "Arcade (Swerve Base)";
                 case DriveMode.Tank: return "Tank (Swerve Base)";
-                default: return "Swerve (Field-Rel)";
+                default: return "Swerve (Robot-Rel)";
             }
         }
 
@@ -760,7 +760,7 @@ namespace FrcSim.Core
     /// </summary>
     public sealed class MatchScoringState
     {
-        public DriveMode DriveMode { get; set; } = DriveMode.SwerveField;
+        public DriveMode DriveMode { get; set; } = DriveMode.SwerveRobot;
         public SpeedProfile SpeedProfile { get; set; } = SpeedProfile.Standard;
         public MatchPhase Phase { get; set; } = MatchPhase.Standby;
         public double TimeRemainingSec { get; set; }

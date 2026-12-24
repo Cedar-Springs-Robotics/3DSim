@@ -515,8 +515,11 @@ async function main() {
     results.checks.diagonal = { pass: true, dx: +dxDiag.toFixed(3), dy: +dyDiag.toFixed(3), modules: pDiag.modules };
     console.log(`[nt4_probe] Diagonal (+vx,+vy) PASS: dx=${dxDiag.toFixed(3)}m, dy=${dyDiag.toFixed(3)}m`);
 
-    // Clean reset
+    // Clean reset & restore default swerve-robot mode
     await client.resetPose(2.0, 4.115, 0.0);
+    client.setValue('/sim/control/driveMode', 'swerve-robot');
+    client.setValue('/sim/input/fieldRelative', false);
+    await sleep(150);
 
     results.parseErrors = client.parseErrors;
     assert(

@@ -74,7 +74,7 @@ namespace FrcSim
             double hdg = nt?.GetRobotHeadingDeg() ?? 0.0;
             string cam = cameraRigController != null ? cameraRigController.ActiveCameraName : "N/A";
             string mode = robotPoseBridge != null && robotPoseBridge.usePhysicsMode ? "PHYSICS" : "VISUAL ONLY";
-            string driveMode = DriveModeUtil.GetDisplayName(nt != null ? nt.GetDriveModeEnum() : DriveMode.SwerveField);
+            string driveMode = DriveModeUtil.GetDisplayName(nt != null ? nt.GetDriveModeEnum() : DriveMode.SwerveRobot);
 
             m_hudStatusText.text =
                 $"{status} | Mode [P]: {mode} | Drive [G]: {driveMode} | Cam [1-6/R/0]: {cam}\n" +

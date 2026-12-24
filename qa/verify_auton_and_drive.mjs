@@ -325,11 +325,17 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   await page.goto(WEB_URL, { waitUntil: 'networkidle' });
   await waitForLiveSim(page);
 
-  // Clean baseline
+  // Clean baseline — verify default driveMode is swerve-robot before mutating
+  const bootState = await getState(page);
+  assert(
+    bootState.match.driveMode === 'swerve-robot' && bootState.fieldRelative === false,
+    `Expected default driveMode 'swerve-robot' (fieldRelative=false), got '${bootState.match.driveMode}' (fieldRelative=${bootState.fieldRelative})`
+  );
+
   await page.evaluate(() => {
     window.__FRC_SIM__.resetMatch();
     window.__FRC_SIM__.setMode('visual');
-    window.__FRC_SIM__.setDriveMode('swerve-field');
+    window.__FRC_SIM__.setDriveMode('swerve-robot');
     window.__FRC_SIM__.setSpeedProfile('standard');
     window.__FRC_SIM__.reset(2.0, 4.115, 0);
   });
@@ -344,69 +350,55 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   console.log(`[qa] Connected live: ${connBadge} (${initSt.fps} FPS)`);
 
   // =========================================================================
-  // 1. MULTI-DRIVE MODES: Orthogonal Drive Type (G) + Reference Frame (F) + dynamic legend
+  // 1. MULTI-DRIVE MODES: Orthogonal Drive Type (G) + Reference Frame (F) + Bot Config selector + dynamic legend
   // =========================================================================
-  const readDrivePills = () =>
+  const removedToolbarButtons = await page.evaluate(() => ({
+    hasDriveModeBtn: Boolean(document.getElementById('btn-drive-mode')),
+    hasFieldRelBtn: Boolean(document.getElementById('btn-field-rel')),
+  }));
+  assert(
+    !removedToolbarButtons.hasDriveModeBtn && !removedToolbarButtons.hasFieldRelBtn,
+    `#btn-drive-mode and #btn-field-rel must be removed from top toolbar: ${JSON.stringify(removedToolbarButtons)}`
+  );
+
+  const readActiveConfigDriveMode = () =>
     page.evaluate(() => {
-      const dm = document.getElementById('btn-drive-mode');
-      const fr = document.getElementById('btn-field-rel');
-      return {
-        driveText: dm?.textContent?.trim() || '',
-        fieldText: fr?.textContent?.trim() || '',
-        fieldDisabled: Boolean(fr?.disabled),
-        fieldAriaDisabled: fr?.getAttribute('aria-disabled'),
-        fieldTitle: fr?.getAttribute('title') || '',
-        fieldActiveBlue: Boolean(fr?.classList.contains('active-blue')),
-      };
+      const active = document.querySelector('#drive-mode-group .drive-mode-choice.active');
+      return active?.getAttribute('data-drive-mode') || '';
     });
 
-  // Initial state: swerve-field -> SWERVE (G) | FIELD-REL (F)
-  let pills = await readDrivePills();
+  // Initial state: swerve-robot selected inside Bot Config
   assert(
-    pills.driveText === 'SWERVE (G)' && pills.fieldText === 'FIELD-REL (F)' && !pills.fieldDisabled && pills.fieldActiveBlue,
-    `Initial Swerve pills unexpected: ${JSON.stringify(pills)}`
+    (await readActiveConfigDriveMode()) === 'swerve-robot',
+    `Expected Bot Config active drive mode 'swerve-robot', got '${await readActiveConfigDriveMode()}'`
   );
 
-  // Press F in Swerve -> swerve-robot (SWERVE (G) | ROBOT-REL (F))
+  // Press F in Swerve -> swerve-field
   await page.keyboard.press('KeyF');
   await sleep(220);
-  assert((await getMatchState(page)).driveMode === 'swerve-robot', 'Hotkey F in Swerve should toggle to swerve-robot');
-  pills = await readDrivePills();
-  assert(
-    pills.driveText === 'SWERVE (G)' && pills.fieldText === 'ROBOT-REL (F)' && !pills.fieldDisabled && !pills.fieldActiveBlue,
-    `Robot-Rel Swerve pills unexpected: ${JSON.stringify(pills)}`
-  );
+  assert((await getMatchState(page)).driveMode === 'swerve-field', 'Hotkey F in Swerve should toggle to swerve-field');
+  assert((await readActiveConfigDriveMode()) === 'swerve-field', 'Bot Config did not highlight swerve-field');
 
-  // Press G -> arcade (ARCADE (G) | ROBOT-REL disabled), then verify F does NOT exit Arcade
+  // Press F again -> back to swerve-robot
+  await page.keyboard.press('KeyF');
+  await sleep(220);
+  assert((await getMatchState(page)).driveMode === 'swerve-robot', 'Hotkey F should toggle back to swerve-robot');
+  assert((await readActiveConfigDriveMode()) === 'swerve-robot', 'Bot Config did not highlight swerve-robot');
+
+  // Press G -> arcade, then verify F does NOT exit Arcade
   await page.keyboard.press('KeyG');
   await sleep(260);
   assert((await getMatchState(page)).driveMode === 'arcade', `Hotkey G from swerve-robot expected 'arcade'`);
-  pills = await readDrivePills();
-  assert(
-    pills.driveText === 'ARCADE (G)' &&
-      pills.fieldText === 'ROBOT-REL' &&
-      pills.fieldDisabled &&
-      pills.fieldAriaDisabled === 'true' &&
-      pills.fieldTitle === 'Field-Relative applies to Swerve drive',
-    `Arcade pills unexpected: ${JSON.stringify(pills)}`
-  );
+  assert((await readActiveConfigDriveMode()) === 'arcade', 'Bot Config did not highlight arcade');
   await page.keyboard.press('KeyF');
   await sleep(160);
   assert((await getMatchState(page)).driveMode === 'arcade', 'Hotkey F must NOT hijack user out of Arcade');
 
-  // Press G -> tank (TANK (G) | ROBOT-REL disabled), verify legend + verify F does NOT exit Tank
+  // Press G -> tank, verify legend + verify F does NOT exit Tank
   await page.keyboard.press('KeyG');
   await sleep(260);
   assert((await getMatchState(page)).driveMode === 'tank', `Hotkey G from arcade expected 'tank'`);
-  pills = await readDrivePills();
-  assert(
-    pills.driveText === 'TANK (G)' &&
-      pills.fieldText === 'ROBOT-REL' &&
-      pills.fieldDisabled &&
-      pills.fieldAriaDisabled === 'true' &&
-      pills.fieldTitle === 'Field-Relative applies to Swerve drive',
-    `Tank pills unexpected: ${JSON.stringify(pills)}`
-  );
+  assert((await readActiveConfigDriveMode()) === 'tank', 'Bot Config did not highlight tank');
   const tankLegendText = (await page.locator('#controls-hint').textContent())?.trim() || '';
   assert(
     tankLegendText.toLowerCase().includes('left') && tankLegendText.toLowerCase().includes('right'),
@@ -416,23 +408,19 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   await sleep(160);
   assert((await getMatchState(page)).driveMode === 'tank', 'Hotkey F must NOT hijack user out of Tank');
 
-  // Press G -> returns to remembered swerve-robot (SWERVE (G) | ROBOT-REL (F) enabled)
+  // Press G -> returns to remembered swerve-robot
   await page.keyboard.press('KeyG');
   await sleep(260);
   assert(
     (await getMatchState(page)).driveMode === 'swerve-robot',
     'Hotkey G from tank should return to remembered swerve-robot'
   );
-  pills = await readDrivePills();
-  assert(
-    pills.driveText === 'SWERVE (G)' && pills.fieldText === 'ROBOT-REL (F)' && !pills.fieldDisabled,
-    `Returned Swerve (robot-rel) pills unexpected: ${JSON.stringify(pills)}`
-  );
+  assert((await readActiveConfigDriveMode()) === 'swerve-robot', 'Bot Config did not highlight returned swerve-robot');
 
-  // Press F -> back to swerve-field, then verify G cycles arcade -> tank -> swerve-field
+  // Press F -> swerve-field, then verify G cycles arcade -> tank -> swerve-field
   await page.keyboard.press('KeyF');
   await sleep(220);
-  assert((await getMatchState(page)).driveMode === 'swerve-field', 'Hotkey F should return to swerve-field');
+  assert((await getMatchState(page)).driveMode === 'swerve-field', 'Hotkey F should switch to swerve-field');
   const expectedCycle = ['arcade', 'tank', 'swerve-field'];
   const observedCycle = [];
   for (const exp of expectedCycle) {
@@ -849,6 +837,10 @@ async function runVerificationAndScreenshots(browser, errors, report) {
     teleopScore: afterAmp.teleopScore,
     totalScore: afterAmp.totalScore,
   };
+
+  // Restore clean default swerve-robot mode on server
+  await page.evaluate(() => window.__FRC_SIM__.setDriveMode('swerve-robot'));
+  await sleep(150);
 
   await context.close();
 }

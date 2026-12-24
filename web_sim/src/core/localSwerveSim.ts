@@ -37,8 +37,8 @@ export class LocalSwerveSim {
   private vx = 0;
   private vy = 0;
   private omegaRad = 0;
-  private fieldRelative = true;
-  private driveMode: DriveMode = 'swerve-field';
+  private fieldRelative = false;
+  private driveMode: DriveMode = 'swerve-robot';
   private speedProfile: SpeedProfile = 'standard';
   private mode: SimMode = 'physics';
   private simTimeSec = 0;

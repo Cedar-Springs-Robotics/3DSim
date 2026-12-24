@@ -25,9 +25,9 @@ namespace FrcSim
         public float maxTurnRateRadPerSec = 5.5f;
 
         private INt4Client m_client;
-        private bool m_fieldRelative = true;
+        private bool m_fieldRelative = false;
         private bool m_wasSendingDrive = false;
-        private DriveMode m_driveMode = DriveMode.SwerveField;
+        private DriveMode m_driveMode = DriveMode.SwerveRobot;
         private SpeedProfile m_speedProfile = SpeedProfile.Standard;
         private readonly MonotonicSequenceCounter m_resetSeq = new MonotonicSequenceCounter();
         private readonly MonotonicSequenceCounter m_matchCommandSeq = new MonotonicSequenceCounter();
@@ -189,7 +189,7 @@ namespace FrcSim
         public double GetRobotVx() => m_client?.GetDouble(Nt4Topics.RobotVx, 0.0) ?? 0.0;
         public double GetRobotVy() => m_client?.GetDouble(Nt4Topics.RobotVy, 0.0) ?? 0.0;
         public double GetRobotOmegaDegPerSec() => m_client?.GetDouble(Nt4Topics.RobotOmega, 0.0) ?? 0.0;
-        public bool GetFieldRelative() => m_client?.GetBool(Nt4Topics.RobotFieldRelative, true) ?? true;
+        public bool GetFieldRelative() => m_client?.GetBool(Nt4Topics.RobotFieldRelative, false) ?? false;
         public string GetMode() => m_client?.GetString(Nt4Topics.RobotMode, "physics") ?? "physics";
         public double GetHeartbeat() => m_client?.GetDouble(Nt4Topics.RobotHeartbeat, 0.0) ?? 0.0;
         public string GetDriveMode() => m_client?.GetString(Nt4Topics.RobotDriveMode, DriveModeUtil.ToNtString(m_driveMode)) ?? DriveModeUtil.ToNtString(m_driveMode);

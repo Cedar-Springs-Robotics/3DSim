@@ -37,8 +37,8 @@ public class Robot extends TimedRobot {
     private boolean m_syncedThisTick = false;
 
     private double m_simTimeSeconds = 0.0;
-    private boolean m_fieldRelative = true;
-    private DriveMode m_driveMode = DriveMode.SWERVE_FIELD;
+    private boolean m_fieldRelative = false;
+    private DriveMode m_driveMode = DriveMode.SWERVE_ROBOT;
     private SpeedProfile m_speedProfile = SpeedProfile.STANDARD;
     private String m_mode = Constants.Simulation.kModePhysics;
 

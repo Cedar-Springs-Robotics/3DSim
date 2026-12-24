@@ -195,9 +195,19 @@ async function driveToPose(
       omega = Math.max(-maxOmega, Math.min(maxOmega, (hErr * Math.PI) / 180 * 3.8));
     }
 
+    let cmdVx = vx;
+    let cmdVy = vy;
+    if (!st.fieldRelative) {
+      const hRad = (pose.headingDeg * Math.PI) / 180;
+      const cos = Math.cos(hRad);
+      const sin = Math.sin(hRad);
+      cmdVx = vx * cos + vy * sin;
+      cmdVy = -vx * sin + vy * cos;
+    }
+
     await page.evaluate(
       ([ivx, ivy, iom]) => window.__FRC_SIM__.setDriveInput(ivx, ivy, iom),
-      [vx, vy, omega]
+      [cmdVx, cmdVy, omega]
     );
     await sleep(45);
   }
@@ -698,6 +708,10 @@ async function runTrainingVerificationAndScreenshots(browser, errors, report) {
   assert(freeSt.id === 'free' && freeSt.status === 'idle', `Esc did not exit to Free Practice: ${JSON.stringify(freeSt)}`);
   report.blindPov = { autoRedStation1: true, robotPovToggleR: true, escFreePractice: true };
   console.log('[qa] blind-pov PASS: auto Red Station 1 (1), R toggles Robot POV, Esc exits to Free Practice.');
+
+  // Restore clean default swerve-robot mode after field-rel-spin
+  await page.evaluate(() => window.__FRC_SIM__.setDriveMode('swerve-robot'));
+  await sleep(150);
 
   await context.close();
 }

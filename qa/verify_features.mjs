@@ -730,6 +730,10 @@ async function testMiniMapRangeRingGhostGamepadAndAutonBuilder(browser, errors, 
     `[qa-feat] Feature 5 Run Custom Auto Live PASS (spk=${maxSpeakerScored}, autoScore=${maxAutoScore}, maxX=${maxXReached.toFixed(2)}m).`
   );
 
+  // Restore default swerve-robot before Check 7b
+  await page.evaluate(() => window.__FRC_SIM__.setDriveMode('swerve-robot'));
+  await sleep(150);
+
   await context.close();
 }
 
@@ -745,11 +749,17 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   await page.goto(WEB_URL, { waitUntil: 'networkidle' });
   await waitForLiveSim(page);
 
+  // Verify default Swerve Robot drivetrain out of the box before any mutations
+  const defaultState = await getState(page);
+  assert(
+    defaultState.match.driveMode === 'swerve-robot' && defaultState.fieldRelative === false,
+    `Expected default driveMode 'swerve-robot' (fieldRelative=false), got '${defaultState.match.driveMode}' (fieldRelative=${defaultState.fieldRelative})`
+  );
+
   await page.evaluate(() => {
     window.__FRC_SIM__.setBotConfigOpen(false);
     window.__FRC_SIM__.setMatchPanelOpen(false);
     window.__FRC_SIM__.setMode('physics');
-    window.__FRC_SIM__.setDriveMode('swerve-field');
     window.__FRC_SIM__.setAlliance('blue');
   });
   await sleep(250);
@@ -763,6 +773,7 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
       const matchPanel = document.getElementById('match-panel');
       const hudBottom = document.querySelector('.hud-bottom');
       const buttons = Array.from(document.querySelectorAll('.action-strip .pill-btn'));
+      const activeDriveChoice = document.querySelector('#drive-mode-group .drive-mode-choice.active');
       const rect = (el) => {
         if (!el) return null;
         const r = el.getBoundingClientRect();
@@ -771,12 +782,16 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
       return {
         buttonCount: buttons.length,
         hasStandaloneCadCard: Boolean(cadCard),
+        hasDriveModeBtn: Boolean(document.getElementById('btn-drive-mode')),
+        hasFieldRelBtn: Boolean(document.getElementById('btn-field-rel')),
+        activeDriveChoice: activeDriveChoice?.getAttribute('data-drive-mode') || '',
         buttons: Object.fromEntries(
           buttons.map((b) => [
             b.id,
             {
               ...rect(b),
               text: b.textContent?.trim() || '',
+              title: b.getAttribute('title') || '',
               active: b.classList.contains('active'),
               clipped: b.scrollWidth > b.clientWidth + 1,
             },
@@ -795,21 +810,29 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
     });
 
   const baseline = await measureHud();
-  assert(baseline.buttonCount === 10, `Expected 10 .action-strip buttons, got ${baseline.buttonCount}`);
+  assert(baseline.buttonCount === 8, `Expected 8 .action-strip buttons in 2 rows, got ${baseline.buttonCount}`);
+  assert(!baseline.hasDriveModeBtn && !baseline.hasFieldRelBtn, '#btn-drive-mode and #btn-field-rel must be removed from .action-strip');
   assert(!baseline.hasStandaloneCadCard, 'Standalone floating #cad-card should be removed (moved into #bot-config-panel)');
+  assert(
+    baseline.activeDriveChoice === 'swerve-robot',
+    `Expected default active drive choice 'swerve-robot' in Bot Config, got '${baseline.activeDriveChoice}'`
+  );
+  const distinctRowYs = [...new Set(Object.values(baseline.buttons).map((b) => Math.round(b.y)))];
+  assert(distinctRowYs.length === 2, `Expected 2 crisp toolbar rows, got ${distinctRowYs.length} (${JSON.stringify(distinctRowYs)})`);
   assert(
     !baseline.botConfigVisible && !baseline.matchPanelVisible,
     'Both #bot-config-panel and #match-panel must be hidden by default'
   );
   assert(
-    baseline.buttons['btn-bot-config']?.text === 'Bot Config (B)' &&
+    baseline.buttons['btn-bot-config']?.text === 'Config (B)' &&
+      baseline.buttons['btn-bot-config']?.title === 'Bot Config & Settings (B)' &&
       baseline.buttons['btn-bot-config']?.active === false,
-    `Expected inactive 'Bot Config (B)' chip in Row 2, got ${JSON.stringify(baseline.buttons['btn-bot-config'])}`
+    `Expected inactive 'Config (B)' chip in Row 1, got ${JSON.stringify(baseline.buttons['btn-bot-config'])}`
   );
   assert(
-    Math.abs(baseline.rightStackRect.width - 348) <= 0.5 &&
-      Math.abs(baseline.stripRect.width - 348) <= 0.5,
-    `Right column widths not locked to 348px: stack=${baseline.rightStackRect.width}, strip=${baseline.stripRect.width}`
+    Math.abs(baseline.rightStackRect.width - 368) <= 0.5 &&
+      Math.abs(baseline.stripRect.width - 368) <= 0.5,
+    `Right column widths not locked to 368px: stack=${baseline.rightStackRect.width}, strip=${baseline.stripRect.width}`
   );
 
   // Verify clean separation of controls between #bot-config-panel and #match-panel
@@ -870,53 +893,28 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   await sleep(160);
   assertZeroShift('mode-physics', await measureHud());
 
-  // 2. Toggle Reference Frame (F) & Cycle Drive Type (G) cleanly across Swerve / Arcade / Tank
-  assert(
-    baseline.buttons['btn-drive-mode'].text === 'SWERVE (G)' &&
-      baseline.buttons['btn-field-rel'].text === 'FIELD-REL (F)',
-    `Unexpected baseline drive pills: ${baseline.buttons['btn-drive-mode'].text} | ${baseline.buttons['btn-field-rel'].text}`
-  );
-  await page.locator('#btn-field-rel').click();
+  // 2. Verify keyboard hotkeys F & G work cleanly while toolbar stays 0-shift
+  await page.keyboard.press('KeyF');
   await sleep(160);
-  const swerveRobSnap = await measureHud();
-  assert(
-    swerveRobSnap.buttons['btn-drive-mode'].text === 'SWERVE (G)' &&
-      swerveRobSnap.buttons['btn-field-rel'].text === 'ROBOT-REL (F)',
-    `Expected SWERVE (G) | ROBOT-REL (F), got ${swerveRobSnap.buttons['btn-drive-mode'].text} | ${swerveRobSnap.buttons['btn-field-rel'].text}`
-  );
-  assertZeroShift('field-rel-robot', swerveRobSnap);
+  assert((await getMatchState(page)).driveMode === 'swerve-field', 'Hotkey F should toggle swerve-robot -> swerve-field');
+  assertZeroShift('hotkey-f-field', await measureHud());
 
-  const expectedDriveSteps = [
-    { label: 'arcade', driveText: 'ARCADE (G)', fieldText: 'ROBOT-REL', fieldDisabled: true },
-    { label: 'tank', driveText: 'TANK (G)', fieldText: 'ROBOT-REL', fieldDisabled: true },
-    { label: 'swerve-robot', driveText: 'SWERVE (G)', fieldText: 'ROBOT-REL (F)', fieldDisabled: false },
-  ];
-  for (const step of expectedDriveSteps) {
-    await page.locator('#btn-drive-mode').click();
+  await page.keyboard.press('KeyF');
+  await sleep(160);
+  assert((await getMatchState(page)).driveMode === 'swerve-robot', 'Hotkey F should toggle swerve-field -> swerve-robot');
+  assertZeroShift('hotkey-f-robot', await measureHud());
+
+  for (const expectedMode of ['arcade', 'tank', 'swerve-robot']) {
+    await page.keyboard.press('KeyG');
     await sleep(160);
-    const snap = await measureHud();
-    const isFieldDisabled = await page.locator('#btn-field-rel').isDisabled();
     assert(
-      snap.buttons['btn-drive-mode'].text === step.driveText &&
-        snap.buttons['btn-field-rel'].text === step.fieldText &&
-        isFieldDisabled === step.fieldDisabled,
-      `[${step.label}] Unexpected drive/frame pills: '${snap.buttons['btn-drive-mode'].text}' | '${snap.buttons['btn-field-rel'].text}' (disabled=${isFieldDisabled})`
+      (await getMatchState(page)).driveMode === expectedMode,
+      `Hotkey G expected '${expectedMode}', got '${(await getMatchState(page)).driveMode}'`
     );
-    assertZeroShift(`drive-${step.label}`, snap);
+    assertZeroShift(`hotkey-g-${expectedMode}`, await measureHud());
   }
 
-  // Flip Reference Frame back to Field-Relative
-  await page.locator('#btn-field-rel').click();
-  await sleep(160);
-  const swerveFldSnap = await measureHud();
-  assert(
-    swerveFldSnap.buttons['btn-drive-mode'].text === 'SWERVE (G)' &&
-      swerveFldSnap.buttons['btn-field-rel'].text === 'FIELD-REL (F)',
-    `Expected SWERVE (G) | FIELD-REL (F), got ${swerveFldSnap.buttons['btn-drive-mode'].text} | ${swerveFldSnap.buttons['btn-field-rel'].text}`
-  );
-  assertZeroShift('field-rel-field', swerveFldSnap);
-
-  // 3. Open Bot Config (B) panel -> verify 348px alignment, active state, zero overlap, & Alliance sync
+  // 3. Open Config (B) panel -> verify 368px alignment, active state, all 4 drivetrain buttons, zero overlap, & Alliance sync
   await page.locator('#btn-bot-config').click();
   await sleep(180);
   const configOpenSnap = await measureHud();
@@ -924,20 +922,33 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
     configOpenSnap.botConfigVisible &&
       !configOpenSnap.matchPanelVisible &&
       configOpenSnap.botConfigRect &&
-      configOpenSnap.buttons['btn-bot-config'].active === true,
-    'Bot Config (B) panel did not open cleanly with active button state'
+      configOpenSnap.buttons['btn-bot-config'].active === true &&
+      configOpenSnap.activeDriveChoice === 'swerve-robot',
+    'Config (B) panel did not open cleanly with active button state and Swerve Robot selected'
   );
   assert(
-    Math.abs(configOpenSnap.botConfigRect.width - 348) <= 0.5 &&
+    Math.abs(configOpenSnap.botConfigRect.width - 368) <= 0.5 &&
       Math.abs(configOpenSnap.botConfigRect.x - baseline.stripRect.x) <= 0.5 &&
       configOpenSnap.botConfigRect.y >= baseline.stripRect.y + baseline.stripRect.height,
-    `Bot Config panel misaligned with 348px right stack: ${JSON.stringify(configOpenSnap.botConfigRect)}`
+    `Bot Config panel misaligned with 368px right stack: ${JSON.stringify(configOpenSnap.botConfigRect)}`
   );
   assert(
     !rectsOverlap(configOpenSnap.rightStackRect, configOpenSnap.hudBottomRect, 1),
     `Right stack overlaps bottom HUD bar when Bot Config is open: stack=${JSON.stringify(configOpenSnap.rightStackRect)}, bottom=${JSON.stringify(configOpenSnap.hudBottomRect)}`
   );
   assertZeroShift('bot-config-open', configOpenSnap);
+
+  // Click all 4 drivetrain choices inside Bot Config -> verify active state & zero toolbar shift
+  for (const mode of ['swerve-field', 'arcade', 'tank', 'swerve-robot']) {
+    await page.locator(`#drive-mode-group .drive-mode-choice[data-drive-mode="${mode}"]`).click();
+    await sleep(160);
+    const snap = await measureHud();
+    assert(
+      (await getMatchState(page)).driveMode === mode && snap.activeDriveChoice === mode,
+      `Clicking Bot Config .drive-mode-choice[data-drive-mode="${mode}"] failed`
+    );
+    assertZeroShift(`config-drive-${mode}`, snap);
+  }
 
   // Toggle Alliance Red 9721 inside Bot Config -> verify state switches to 'red'
   await page.locator('#btn-alliance-red').click();
@@ -955,13 +966,13 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
       matchOpenSnap.matchPanelRect &&
       matchOpenSnap.buttons['btn-match-panel'].active === true &&
       matchOpenSnap.buttons['btn-bot-config'].active === false,
-    'Opening Match (M) did not close Bot Config (B) cleanly (mutual exclusion broken)'
+    'Opening Match (M) did not close Config (B) cleanly (mutual exclusion broken)'
   );
   assert(
-    Math.abs(matchOpenSnap.matchPanelRect.width - 348) <= 0.5 &&
+    Math.abs(matchOpenSnap.matchPanelRect.width - 368) <= 0.5 &&
       Math.abs(matchOpenSnap.matchPanelRect.x - baseline.stripRect.x) <= 0.5 &&
       matchOpenSnap.matchPanelRect.y >= baseline.stripRect.y + baseline.stripRect.height,
-    `Match panel misaligned with 348px right stack: ${JSON.stringify(matchOpenSnap.matchPanelRect)}`
+    `Match panel misaligned with 368px right stack: ${JSON.stringify(matchOpenSnap.matchPanelRect)}`
   );
   assert(
     !rectsOverlap(matchOpenSnap.rightStackRect, matchOpenSnap.hudBottomRect, 1),
@@ -988,13 +999,15 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   report.hudZeroShiftStability = {
     desktopWidthPx: baseline.rightStackRect.width,
     buttonCount: baseline.buttonCount,
+    toolbarRows: distinctRowYs.length,
+    defaultDriveMode: defaultState.match.driveMode,
     maxObservedDeltaPx: Number(maxObservedDeltaPx.toFixed(3)),
     mutuallyExclusivePanelsVerified: true,
     cleanSeparationVerified: true,
     zeroTextClipping: true,
   };
   console.log(
-    `[qa-feat] Right-Hand HUD Zero-Shift Stability PASS (10 buttons, Bot Config (B) <-> Match (M) mutually exclusive, maxDelta=${maxObservedDeltaPx.toFixed(3)}px <= 0.5px, width=348px, 0 clipped labels).`
+    `[qa-feat] Right-Hand HUD Zero-Shift Stability PASS (8 buttons in 2 rows, default=swerve-robot, Config (B) <-> Match (M) mutually exclusive, maxDelta=${maxObservedDeltaPx.toFixed(3)}px <= 0.5px, width=368px, 0 clipped labels).`
   );
   await context.close();
 }
@@ -1090,7 +1103,11 @@ async function testMobileTouchControls(browser, errors, report) {
   await sleep(300);
   await page.evaluate(() => window.__FRC_SIM__.setTouchInput(0, 1.0, 0, 0));
   await sleep(1100);
-  await page.evaluate(() => window.__FRC_SIM__.setTouchInput(0, 0, 0, 0));
+  await page.evaluate(() => {
+    window.__FRC_SIM__.setTouchInput(0, 0, 0, 0);
+    window.__FRC_SIM__.setDriveMode('swerve-robot');
+  });
+  await sleep(150);
   await sleep(200);
   const mobilePillarSt = await getState(page);
   const mobilePillarDist = Math.hypot(
@@ -1195,7 +1212,11 @@ async function testMobileTouchControls(browser, errors, report) {
   if (!VERIFY_ONLY) {
     await page.screenshot({ path: path.join(MEDIA_DIR, '16-mobile-touch-controls.png') });
   }
-  await page.evaluate(() => window.__FRC_SIM__.setTouchInput(0, 0, 0, 0));
+  await page.evaluate(() => {
+    window.__FRC_SIM__.setTouchInput(0, 0, 0, 0);
+    window.__FRC_SIM__.setDriveMode('swerve-robot');
+  });
+  await sleep(150);
 
   report.mobileTouch = {
     viewport: '390x844',

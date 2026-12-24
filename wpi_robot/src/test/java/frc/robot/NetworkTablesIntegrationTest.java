@@ -102,7 +102,8 @@ class NetworkTablesIntegrationTest {
         DoubleSubscriber vxSub = sim.getDoubleTopic("robot/vx").subscribe(0.0, rate50Hz);
         DoubleSubscriber vySub = sim.getDoubleTopic("robot/vy").subscribe(0.0, rate50Hz);
         DoubleSubscriber omegaSub = sim.getDoubleTopic("robot/omega").subscribe(0.0, rate50Hz);
-        BooleanSubscriber fieldRelSub = sim.getBooleanTopic("robot/fieldRelative").subscribe(false, rate50Hz);
+        BooleanSubscriber fieldRelSub = sim.getBooleanTopic("robot/fieldRelative").subscribe(true, rate50Hz);
+        StringSubscriber driveModeSub = sim.getStringTopic("robot/driveMode").subscribe("", rate50Hz);
         StringSubscriber modeSub = sim.getStringTopic("robot/mode").subscribe("", rate50Hz);
         DoubleSubscriber heartbeatSub = sim.getDoubleTopic("robot/heartbeat").subscribe(0.0, rate50Hz, sendAll);
         DoubleSubscriber[] modAngleSubs = new DoubleSubscriber[4];
@@ -124,10 +125,20 @@ class NetworkTablesIntegrationTest {
         StringPublisher modePub = sim.getStringTopic("control/mode").publish();
 
         try {
-            // 0. Verify Robot defaults to "physics" mode out of the box before any client overrides control/mode
+            // 0. Verify Robot defaults to "physics" mode & "swerve-robot" (fieldRelative=false) out of the box
             assertEquals("physics", m_robot.getMode(), "Robot should default to physics mode");
-            tickUntil(() -> "physics".equals(modeSub.get()), kPollTimeoutMs, "default mode=physics telemetry");
+            assertEquals(DriveMode.SWERVE_ROBOT, m_robot.getDriveMode(), "Robot should default to SWERVE_ROBOT");
+            assertFalse(m_robot.isFieldRelative(), "Robot should default to fieldRelative=false");
+            tickUntil(
+                () -> "physics".equals(modeSub.get())
+                    && "swerve-robot".equals(driveModeSub.get())
+                    && !fieldRelSub.get(),
+                kPollTimeoutMs,
+                "default mode=physics & driveMode=swerve-robot telemetry"
+            );
             assertEquals("physics", modeSub.get(), "Published default mode should be physics");
+            assertEquals("swerve-robot", driveModeSub.get(), "Published default driveMode should be swerve-robot");
+            assertFalse(fieldRelSub.get(), "Published default fieldRelative should be false");
 
             // 1. Run 25 real-time 50 Hz ticks (~500 ms) while commanding diagonal + rotation drive
             inVxPub.set(2.0);
@@ -223,6 +234,7 @@ class NetworkTablesIntegrationTest {
             vySub.close();
             omegaSub.close();
             fieldRelSub.close();
+            driveModeSub.close();
             modeSub.close();
             heartbeatSub.close();
             for (int i = 0; i < 4; i++) {

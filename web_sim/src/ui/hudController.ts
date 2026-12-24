@@ -105,7 +105,6 @@ export class HudController {
   private speedOmegaEl!: HTMLElement;
   private activeCamBadgeEl!: HTMLElement;
   private modeBtnEl!: HTMLButtonElement;
-  private fieldRelBtnEl!: HTMLButtonElement;
   private botConfigBtnEl!: HTMLButtonElement;
   private botConfigPanelEl!: HTMLElement;
   private allianceChoiceBtns: HTMLButtonElement[] = [];
@@ -197,7 +196,6 @@ export class HudController {
 
   // Match & Drive Config HUD elements
   private matchPanelBtnEl!: HTMLButtonElement;
-  private driveModeBtnEl!: HTMLButtonElement;
   private matchPanelEl!: HTMLElement;
   private matchPanelPhaseBadgeEl!: HTMLElement;
   private matchPanelLeaveEl!: HTMLElement;
@@ -255,7 +253,6 @@ export class HudController {
     this.speedOmegaEl = document.getElementById('hud-speed-omega')!;
     this.activeCamBadgeEl = document.getElementById('hud-active-cam')!;
     this.modeBtnEl = document.getElementById('btn-mode-toggle') as HTMLButtonElement;
-    this.fieldRelBtnEl = document.getElementById('btn-field-rel') as HTMLButtonElement;
     this.botConfigBtnEl = document.getElementById('btn-bot-config') as HTMLButtonElement;
     this.botConfigPanelEl = document.getElementById('bot-config-panel')!;
     this.allianceChoiceBtns = Array.from(
@@ -356,7 +353,6 @@ export class HudController {
 
     // Bind Match & Drive Config HUD elements
     this.matchPanelBtnEl = document.getElementById('btn-match-panel') as HTMLButtonElement;
-    this.driveModeBtnEl = document.getElementById('btn-drive-mode') as HTMLButtonElement;
     this.matchPanelEl = document.getElementById('match-panel')!;
     this.matchPanelPhaseBadgeEl = document.getElementById('match-panel-phase-badge')!;
     this.matchPanelLeaveEl = document.getElementById('match-panel-leave')!;
@@ -783,15 +779,6 @@ export class HudController {
     // Mode toggle (Visual vs Physics)
     this.modeBtnEl.addEventListener('click', () => this.engine.toggleMode(), { signal });
 
-    // Field-Relative toggle (Swerve reference frame only)
-    this.fieldRelBtnEl.addEventListener(
-      'click',
-      () => {
-        this.engine.toggleFieldRelative();
-      },
-      { signal },
-    );
-
     // Alliance bumper color selectors (synced across Bot Config & Match panels)
     for (const btn of this.allianceChoiceBtns) {
       btn.addEventListener(
@@ -1051,7 +1038,6 @@ export class HudController {
       },
       { signal },
     );
-    this.driveModeBtnEl.addEventListener('click', () => this.engine.cycleDriveMode(), { signal });
 
     for (const btn of this.driveModeSegBtns) {
       btn.addEventListener(
@@ -1448,13 +1434,9 @@ export class HudController {
     trainingActive: boolean,
     alliance: AllianceColor,
   ): void {
-    // 1. Top-right Drive Type cycle pill (Swerve -> Arcade -> Tank)
     const driveLabel = DRIVE_MODE_LABELS[match.driveMode];
-    const driveTypeName = driveLabel.short === 'SWERVE' ? 'Swerve' : driveLabel.label;
-    this.driveModeBtnEl.textContent = `${driveLabel.short} (G)`;
-    this.driveModeBtnEl.title = `Drive Type: ${driveTypeName} — Cycle Swerve / Arcade / Tank (G)`;
 
-    // 2. Drive Mode & Speed Profile segmented selectors inside Bot Config Panel
+    // 1. Drive Mode & Speed Profile segmented selectors inside Bot Config Panel
     for (const btn of this.driveModeSegBtns) {
       btn.classList.toggle('active', btn.dataset.driveMode === match.driveMode);
     }
@@ -1751,31 +1733,7 @@ export class HudController {
     this.modeBtnEl.setAttribute('aria-label', modeFullLabel);
     this.modeBtnEl.className = `pill-btn mode-pill ${isPhys ? 'mode-physics' : 'mode-visual'}`;
 
-    // 6. Field-Relative / Robot-Relative Reference Frame toggle (Swerve only)
-    const isSwerveMode =
-      snap.match.driveMode === 'swerve-field' || snap.match.driveMode === 'swerve-robot';
-    if (isSwerveMode) {
-      const isField = snap.match.driveMode === 'swerve-field';
-      this.fieldRelBtnEl.textContent = isField ? 'FIELD-REL (F)' : 'ROBOT-REL (F)';
-      this.fieldRelBtnEl.title = isField
-        ? 'Reference Frame: Field-Relative — Switch to Robot-Relative (F)'
-        : 'Reference Frame: Robot-Relative — Switch to Field-Relative (F)';
-      this.fieldRelBtnEl.classList.toggle('active-blue', isField);
-      this.fieldRelBtnEl.classList.remove('muted-pill');
-      this.fieldRelBtnEl.disabled = false;
-      this.fieldRelBtnEl.setAttribute('aria-disabled', 'false');
-      this.fieldRelBtnEl.setAttribute('aria-pressed', String(isField));
-    } else {
-      this.fieldRelBtnEl.textContent = 'ROBOT-REL';
-      this.fieldRelBtnEl.title = 'Field-Relative applies to Swerve drive';
-      this.fieldRelBtnEl.classList.remove('active-blue');
-      this.fieldRelBtnEl.classList.add('muted-pill');
-      this.fieldRelBtnEl.disabled = true;
-      this.fieldRelBtnEl.setAttribute('aria-disabled', 'true');
-      this.fieldRelBtnEl.setAttribute('aria-pressed', 'false');
-    }
-
-    // 7. Alliance Bumper selectors synced across Bot Config & Match panels
+    // 6. Alliance Bumper selectors synced across Bot Config & Match panels
     for (const btn of this.allianceChoiceBtns) {
       const isSelected = btn.dataset.alliance === snap.alliance;
       btn.classList.toggle('active', isSelected);
