@@ -444,11 +444,17 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   }
   console.log(`[qa] Orthogonal Drive Type (G: ${observedCycle.join(' -> ')}) & Reference Frame (F) verified cleanly.`);
 
-  // Open Match Panel via M hotkey & verify clean open + CAD auto-collapse
+  // Open Match Panel via M hotkey & verify clean open, then open Bot Config via B hotkey (mutually exclusive!)
   await page.keyboard.press('KeyM');
   await sleep(220);
   const matchPanelVisible = await page.locator('#match-panel').evaluate((el) => !el.classList.contains('hidden'));
-  assert(matchPanelVisible, 'Pressing M did not open Match/Auton/Drive panel');
+  assert(matchPanelVisible, 'Pressing M did not open FRC Match panel');
+
+  await page.keyboard.press('KeyB');
+  await sleep(220);
+  const botConfigVisible = await page.locator('#bot-config-panel').evaluate((el) => !el.classList.contains('hidden'));
+  const matchClosedByConfig = await page.locator('#match-panel').evaluate((el) => el.classList.contains('hidden'));
+  assert(botConfigVisible && matchClosedByConfig, 'Pressing B did not open Bot Config panel and close Match panel');
 
   // =========================================================================
   // 2. ARCADE DRIVE LIVE ON wpi_robot (0°-locked modules + differential speed)
@@ -581,6 +587,7 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   // =========================================================================
   await page.evaluate(() => {
     window.__FRC_SIM__.setDriveMode('swerve-field');
+    window.__FRC_SIM__.setBotConfigOpen(false);
     window.__FRC_SIM__.setMatchPanelOpen(false);
   });
   await sleep(200);
@@ -867,7 +874,7 @@ async function recordAutonAndScoringDemoVideo(browser, errors, report) {
     window.__FRC_SIM__.selectAuton('two-piece-center');
     window.__FRC_SIM__.setDriveMode('tank');
     window.__FRC_SIM__.reset(3.2, 4.115, 0);
-    window.__FRC_SIM__.setMatchPanelOpen(true);
+    window.__FRC_SIM__.setBotConfigOpen(true);
     window.__FRC_SIM__.setCamera('overhead');
     window.__FRC_SIM__.focusRobot(-2.0, 2.5, 2.7);
   });
@@ -883,6 +890,7 @@ async function recordAutonAndScoringDemoVideo(browser, errors, report) {
   await page.keyboard.press('KeyG'); // tank -> swerve-field
   await sleep(850);
   await page.evaluate(() => {
+    window.__FRC_SIM__.setBotConfigOpen(false);
     window.__FRC_SIM__.setMatchPanelOpen(false);
     window.__FRC_SIM__.selectAuton('two-piece-center');
   });

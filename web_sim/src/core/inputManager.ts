@@ -10,7 +10,7 @@ import type {
   SpeedProfile,
 } from './types';
 
-export type ModalOverlayState = 'none' | 'confirm' | 'training' | 'gamepad' | 'auton';
+export type ModalOverlayState = 'none' | 'confirm' | 'training' | 'gamepad' | 'auton' | 'match-complete';
 
 export const GAMEPAD_CAL_STORAGE_KEY = 'frc_sim_gamepad_cal_v1';
 
@@ -33,6 +33,7 @@ export interface InputCallbacks {
   onEscape?: () => void;
   onCycleDriveMode?: () => void;
   onToggleMatchPanel?: () => void;
+  onToggleBotConfig?: () => void;
   onIntake?: () => void;
   onShootSpeaker?: () => void;
   onScoreAmp?: () => void;
@@ -84,7 +85,7 @@ export function sanitizeGamepadCalibration(
 
 /**
  * Handles keyboard driving across all 4 Drive Modes (`swerve-field`, `swerve-robot`, `arcade`, `tank`),
- * hotkeys (`1-6`, `R`, `0`, `P`, `F`, `T`, `G`, `M`, `Z`, `X`, `C`, `Space`, `Enter`, `Esc`, `Backspace`),
+ * hotkeys (`1-6`, `R`, `0`, `P`, `F`, `T`, `G`, `B`, `M`, `N`, `Z`, `X`, `C`, `Space`, `Enter`, `Esc`, `Backspace`),
  * Web Gamepad API, and deterministic programmatic drive overrides (for QA automation).
  */
 export class InputManager {
@@ -369,6 +370,12 @@ export class InputManager {
     if (e.code === 'KeyM') {
       e.preventDefault();
       this.callbacks.onToggleMatchPanel?.();
+      return;
+    }
+
+    if (e.code === 'KeyB') {
+      e.preventDefault();
+      this.callbacks.onToggleBotConfig?.();
       return;
     }
 

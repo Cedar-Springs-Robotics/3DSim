@@ -50,6 +50,7 @@ export interface SimEngineCallbacks {
   onHudUpdate?: (snapshot: SimStateSnapshot) => void;
   onToggleTrainingDrawer?: () => void;
   onToggleMatchPanel?: () => void;
+  onToggleBotConfig?: () => void;
   onToggleMiniMap?: () => void;
   onScoreToast?: (message: string) => void;
   onEscape?: () => void;
@@ -196,6 +197,9 @@ export class SimEngine {
       },
       onToggleMatchPanel: () => {
         this.callbacks.onToggleMatchPanel?.();
+      },
+      onToggleBotConfig: () => {
+        this.callbacks.onToggleBotConfig?.();
       },
       onIntake: () => this.triggerIntake(),
       onShootSpeaker: () => this.triggerShootSpeaker(),

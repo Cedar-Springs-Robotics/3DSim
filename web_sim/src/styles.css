@@ -1337,15 +1337,18 @@ button:disabled {
   color: var(--text-muted);
 }
 
-/* Top-Right Match & Drive Mode Buttons (neutral-first with single primary accent) */
-.pill-btn.match-btn {
+/* Top-Right Match, Bot Config & Drive Mode Buttons (neutral-first with single primary accent) */
+.pill-btn.match-btn,
+.pill-btn.config-btn {
   background: rgba(15, 23, 42, 0.88);
   border-color: rgba(148, 163, 184, 0.32);
   color: #f1f5f9;
 }
 
 .pill-btn.match-btn:hover,
-.pill-btn.match-btn.active {
+.pill-btn.match-btn.active,
+.pill-btn.config-btn:hover,
+.pill-btn.config-btn.active {
   background: rgba(14, 165, 233, 0.24);
   border-color: var(--accent-primary);
   color: #e0f2fe;
@@ -1429,6 +1432,17 @@ button:disabled {
   color: #bbf7d0;
 }
 
+.match-pill.endgame-alert {
+  border-color: rgba(245, 158, 11, 0.82);
+  box-shadow: 0 0 20px rgba(239, 68, 68, 0.34);
+}
+
+.phase-badge.endgame {
+  background: rgba(239, 68, 68, 0.32);
+  border: 1px solid #f59e0b;
+  color: #fef3c7;
+}
+
 .phase-badge.finished {
   background: rgba(56, 189, 248, 0.28);
   border: 1px solid #38bdf8;
@@ -1502,14 +1516,25 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-/* Collapsible Match, Auton & Drive Panel (Right Stack) */
-.match-panel {
+/* Collapsible Mutually-Exclusive Right Panels (Bot Config & FRC Match) */
+.right-panel,
+.match-panel,
+.bot-config-panel {
   width: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border-color: rgba(167, 139, 250, 0.4);
+  max-height: calc(100vh - 205px);
+  overflow-y: auto;
+}
+
+.bot-config-panel {
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.match-panel {
+  border-color: rgba(167, 139, 250, 0.42);
 }
 
 .match-panel-header {
@@ -1517,6 +1542,13 @@ button:disabled {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.match-panel-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .match-panel-title {
@@ -1592,6 +1624,122 @@ button:disabled {
   background: rgba(37, 99, 235, 0.45);
   border-color: #60a5fa;
   color: #ffffff;
+}
+
+.seg-btn.alliance-blue.active {
+  background: rgba(29, 78, 216, 0.52);
+  border-color: rgba(96, 165, 250, 0.85);
+  color: #ffffff;
+}
+
+.seg-btn.alliance-red.active {
+  background: rgba(220, 38, 38, 0.52);
+  border-color: rgba(248, 113, 113, 0.85);
+  color: #ffffff;
+}
+
+.match-cta-btn {
+  width: 100%;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  letter-spacing: 0.03em;
+}
+
+.match-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.match-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.match-stat-label {
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.match-stat-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.match-stat-val.accent {
+  color: #38bdf8;
+}
+
+.match-stat-val.earned {
+  color: #4ade80;
+}
+
+/* Match Complete Summary Modal */
+.match-complete-card {
+  width: min(540px, 94vw);
+  border-color: rgba(56, 189, 248, 0.5);
+}
+
+.match-complete-stats .metric-label {
+  white-space: nowrap;
+}
+
+.match-alliance-badge {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  padding: 3px 11px;
+  border-radius: 999px;
+}
+
+.match-alliance-badge.blue {
+  background: rgba(29, 78, 216, 0.45);
+  border: 1px solid rgba(96, 165, 250, 0.75);
+  color: #dbeafe;
+}
+
+.match-alliance-badge.red {
+  background: rgba(220, 38, 38, 0.45);
+  border: 1px solid rgba(248, 113, 113, 0.75);
+  color: #fee2e2;
+}
+
+.match-complete-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.match-complete-score {
+  font-family: var(--font-mono);
+  font-size: 40px;
+  font-weight: 900;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  color: #38bdf8;
+}
+
+.match-complete-stats {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.match-complete-stats .complete-stat-val {
+  font-size: 14px;
 }
 
 .match-select {
@@ -1715,6 +1863,13 @@ button:disabled {
   box-shadow: 0 8px 28px rgba(56, 189, 248, 0.45);
 }
 
+.score-toast.score-endgame {
+  border-color: #f59e0b;
+  background: rgba(127, 29, 29, 0.94);
+  color: #fef3c7;
+  box-shadow: 0 8px 28px rgba(239, 68, 68, 0.48);
+}
+
 @keyframes scorePop {
   from {
     opacity: 0;
@@ -1810,8 +1965,8 @@ button:disabled {
     min-width: 108px;
   }
 
-  .action-strip #btn-alliance {
-    min-width: 92px;
+  .action-strip #btn-bot-config {
+    min-width: 108px;
   }
 
   .action-strip #btn-onboarding-help {
@@ -1827,16 +1982,17 @@ button:disabled {
     width: 100%;
   }
 
-  .match-panel {
+  .right-panel,
+  .match-panel,
+  .bot-config-panel {
     width: 100%;
     max-width: 100%;
-    max-height: 44vh;
+    max-height: 46vh;
     overflow-y: auto;
   }
 
-  .cad-card {
-    width: 100%;
-    max-width: 100%;
+  .match-complete-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .hud-bottom {

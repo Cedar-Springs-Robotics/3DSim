@@ -523,10 +523,14 @@ async function runFunctionalAndScreenshots(browser, errors, report) {
   if (!VERIFY_ONLY) await page.screenshot({ path: path.join(MEDIA_DIR, '05-cad-glb-imported.png') });
   console.log(`[qa] ${VERIFY_ONLY ? 'Verified' : 'Captured'} 05-cad-glb-imported.png`);
 
-  // Verify CAD reset button
+  // Verify CAD reset button inside Bot Config (B) panel
+  await page.keyboard.press('KeyB');
+  await sleep(180);
   await page.locator('#btn-cad-reset').click();
   await sleep(200);
   assert((await getState(page)).cad.loaded === false, 'CAD Reset button did not restore default robot');
+  await page.keyboard.press('KeyB');
+  await sleep(150);
   report.cadImport = { fileName: stCad.cad.fileName, hudStatus: cadStatusText, resetWorks: true };
 
   await context.close();

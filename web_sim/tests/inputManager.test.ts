@@ -84,6 +84,8 @@ describe('InputManager — keyboard focus guards & modal isolation', () => {
     const onSmartAction = vi.fn();
     const onRestartScenario = vi.fn();
     const onToggleMode = vi.fn();
+    const onToggleBotConfig = vi.fn();
+    const onToggleMatchPanel = vi.fn();
     const input = new InputManager({
       onSelectCamera: vi.fn(),
       onToggleMode,
@@ -91,6 +93,8 @@ describe('InputManager — keyboard focus guards & modal isolation', () => {
       onReset: vi.fn(),
       onSmartAction,
       onRestartScenario,
+      onToggleBotConfig,
+      onToggleMatchPanel,
     });
     input.attach();
 
@@ -106,6 +110,12 @@ describe('InputManager — keyboard focus guards & modal isolation', () => {
 
     fakeWin.dispatch('keydown', makeKeyEvent('KeyP', body));
     expect(onToggleMode).toHaveBeenCalledTimes(1);
+
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyB', body));
+    expect(onToggleBotConfig).toHaveBeenCalledTimes(1);
+
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyM', body));
+    expect(onToggleMatchPanel).toHaveBeenCalledTimes(1);
 
     input.detach();
   });
@@ -219,6 +229,13 @@ describe('InputManager — keyboard focus guards & modal isolation', () => {
     modalState = 'auton';
     fakeWin.dispatch('keydown', makeKeyEvent('KeyP', body));
     expect(onToggleMode).not.toHaveBeenCalled();
+
+    modalState = 'match-complete';
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyW', body));
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyB', body));
+    expect(input.sampleDriveCommand().vx).toBe(0);
+    fakeWin.dispatch('keydown', makeKeyEvent('Escape', body));
+    expect(onEscape).toHaveBeenCalledTimes(4);
 
     input.detach();
   });

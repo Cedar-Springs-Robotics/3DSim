@@ -181,7 +181,9 @@
               id="btn-match-panel"
               type="button"
               class="pill-btn match-btn"
-              title="Match, Auton &amp; Drive Controls (M)"
+              title="FRC Match Simulator (M)"
+              aria-pressed="false"
+              aria-expanded="false"
             >
               Match (M)
             </button>
@@ -214,12 +216,14 @@
               FIELD-REL (F)
             </button>
             <button
-              id="btn-alliance"
+              id="btn-bot-config"
               type="button"
-              class="pill-btn alliance-blue"
-              title="Toggle Alliance Bumper Color"
+              class="pill-btn config-btn"
+              title="Bot Config, Drive &amp; CAD Settings (B)"
+              aria-pressed="false"
+              aria-expanded="false"
             >
-              BLUE 9721
+              Bot Config (B)
             </button>
             <button
               id="btn-minimap-toggle"
@@ -256,24 +260,57 @@
             </button>
           </div>
 
-          <section class="glass-card cad-card" id="cad-card">
-            <div class="cad-header">
-              <button
-                id="btn-cad-panel-toggle"
-                type="button"
-                class="cad-toggle-btn"
-                aria-expanded="false"
-                aria-controls="cad-panel-body"
-              >
-                CAD Import ▸
-              </button>
-              <button id="btn-cad-reset" type="button" class="small-btn">Default Robot</button>
+          <!-- Collapsible Bot Config & Settings Panel (mutually exclusive with Match Panel) -->
+          <section class="glass-card right-panel bot-config-panel hidden" id="bot-config-panel" aria-label="Bot Config & Settings">
+            <div class="match-panel-header">
+              <span class="match-panel-title">Bot Config &amp; Settings</span>
+              <button id="btn-bot-config-close" type="button" class="mini-icon-btn" title="Close Panel (B)">✕</button>
             </div>
-            <div class="cad-body collapsed" id="cad-panel-body">
+
+            <div class="match-section">
+              <span class="match-section-label">Drivetrain Type <kbd>G</kbd></span>
+              <div class="seg-grid-2" id="drive-mode-group">
+                <button type="button" class="seg-btn drive-mode-choice active" data-drive-mode="swerve-field">Swerve Field</button>
+                <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="swerve-robot">Swerve Robot</button>
+                <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="arcade">Arcade</button>
+                <button type="button" class="seg-btn drive-mode-choice" data-drive-mode="tank">Tank</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <span class="match-section-label">Speed Profile</span>
+              <div class="seg-grid-3" id="speed-profile-group">
+                <button type="button" class="seg-btn speed-profile-choice" data-speed-profile="rookie">Rookie 2.5</button>
+                <button type="button" class="seg-btn speed-profile-choice active" data-speed-profile="standard">Standard 4.8</button>
+                <button type="button" class="seg-btn speed-profile-choice" data-speed-profile="turbo">Turbo 5.5</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <span class="match-section-label">Alliance Bumpers</span>
+              <div class="seg-grid-2" id="bot-alliance-group">
+                <button type="button" id="btn-alliance-blue" class="seg-btn alliance-choice alliance-blue active" data-alliance="blue">Blue 9721</button>
+                <button type="button" id="btn-alliance-red" class="seg-btn alliance-choice alliance-red" data-alliance="red">Red 9721</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <div class="match-section-row">
+                <span class="match-section-label">Controller / Input</span>
+                <button id="btn-open-gamepad" type="button" class="small-btn accent-subtle">Gamepad Calibration</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <div class="match-section-row">
+                <span class="match-section-label">CAD Model (.glb / .gltf)</span>
+                <button id="btn-cad-reset" type="button" class="small-btn">Default Robot</button>
+              </div>
               <div class="cad-status-row">
                 <span class="inline-spinner hidden" id="cad-spinner" aria-hidden="true"></span>
                 <div class="cad-status" id="cad-status">Default REV MAXSwerve (9721)</div>
               </div>
+              <div class="field-error hidden" id="cad-error" role="alert"></div>
               <label class="cad-file-label" id="cad-file-label">
                 Load .glb / .gltf (or drop anywhere)
                 <input id="cad-file-input" type="file" accept=".glb,.gltf" />
@@ -299,32 +336,21 @@
             </div>
           </section>
 
-          <!-- Collapsible Match, Auton & Drive Config Panel -->
-          <section class="glass-card match-panel hidden" id="match-panel" aria-label="Match, Auton & Drive Controls">
+          <!-- Collapsible Real FRC Match Simulator Panel (mutually exclusive with Bot Config Panel) -->
+          <section class="glass-card right-panel match-panel hidden" id="match-panel" aria-label="FRC Match Simulator">
             <div class="match-panel-header">
-              <span class="match-panel-title">Match, Auton &amp; Drive</span>
+              <div class="match-panel-title-wrap">
+                <span class="match-panel-title">FRC Match</span>
+                <span class="phase-badge standby" id="match-panel-phase-badge">STANDBY</span>
+              </div>
               <button id="btn-match-panel-close" type="button" class="mini-icon-btn" title="Close Panel (M)">✕</button>
             </div>
 
             <div class="match-section">
-              <span class="match-section-label">Drive Mode <kbd>G</kbd></span>
-              <div class="seg-grid-2" id="drive-mode-group">
-                <button type="button" class="seg-btn active" data-drive-mode="swerve-field">Swerve Field</button>
-                <button type="button" class="seg-btn" data-drive-mode="swerve-robot">Swerve Robot</button>
-                <button type="button" class="seg-btn" data-drive-mode="arcade">Arcade</button>
-                <button type="button" class="seg-btn" data-drive-mode="tank">Tank</button>
-              </div>
-            </div>
-
-            <div class="match-section">
-              <div class="match-section-row">
-                <span class="match-section-label">Speed Profile</span>
-                <button id="btn-open-gamepad" type="button" class="small-btn">Gamepad</button>
-              </div>
-              <div class="seg-grid-3" id="speed-profile-group">
-                <button type="button" class="seg-btn" data-speed-profile="rookie">Rookie 2.5</button>
-                <button type="button" class="seg-btn active" data-speed-profile="standard">Standard 4.8</button>
-                <button type="button" class="seg-btn" data-speed-profile="turbo">Turbo 5.5</button>
+              <span class="match-section-label">Alliance</span>
+              <div class="seg-grid-2" id="match-alliance-group">
+                <button type="button" id="btn-match-alliance-blue" class="seg-btn alliance-choice alliance-blue active" data-alliance="blue">Blue Alliance</button>
+                <button type="button" id="btn-match-alliance-red" class="seg-btn alliance-choice alliance-red" data-alliance="red">Red Alliance</button>
               </div>
             </div>
 
@@ -339,11 +365,37 @@
                 <option value="two-piece-center" selected>2-Piece Center Auto (12 pts)</option>
                 <option value="amp-side-auto">Amp-Side 2-Piece Auto (9 pts)</option>
               </select>
-              <div class="match-btn-grid">
+            </div>
+
+            <div class="match-section">
+              <span class="match-section-label">Match Controls</span>
+              <button id="btn-start-match" type="button" class="match-act-btn success match-cta-btn">Start FRC Match</button>
+              <div class="seg-grid-3">
                 <button id="btn-run-auton" type="button" class="match-act-btn primary">Run Auton (15s)</button>
-                <button id="btn-start-match" type="button" class="match-act-btn success">Start Full Match</button>
                 <button id="btn-start-teleop" type="button" class="match-act-btn">Teleop Practice</button>
                 <button id="btn-reset-match" type="button" class="match-act-btn danger">Reset Match</button>
+              </div>
+            </div>
+
+            <div class="match-section">
+              <span class="match-section-label">Live Match Score</span>
+              <div class="match-breakdown-grid">
+                <div class="match-stat">
+                  <span class="match-stat-label">Auto Leave</span>
+                  <span class="match-stat-val" id="match-panel-leave">—</span>
+                </div>
+                <div class="match-stat">
+                  <span class="match-stat-label">Speaker</span>
+                  <span class="match-stat-val" id="match-panel-speaker">0</span>
+                </div>
+                <div class="match-stat">
+                  <span class="match-stat-label">Amp</span>
+                  <span class="match-stat-val" id="match-panel-amp">0</span>
+                </div>
+                <div class="match-stat">
+                  <span class="match-stat-label">Total</span>
+                  <span class="match-stat-val accent" id="match-panel-total">0</span>
+                </div>
               </div>
             </div>
 
@@ -386,6 +438,7 @@
           <kbd>X</kbd> Speaker ·
           <kbd>C</kbd> Amp ·
           <kbd>Space</kbd> Smart ·
+          <kbd>B</kbd> Config ·
           <kbd>M</kbd> Match ·
           <kbd>T</kbd> Drills ·
           <kbd>1</kbd>–<kbd>6</kbd>/<kbd>R</kbd>/<kbd>0</kbd> Cams
@@ -429,7 +482,7 @@
       <ol class="onboarding-steps">
         <li><strong>Drive</strong> with <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> + <kbd>Q</kbd><kbd>E</kbd>, USB Gamepad, or Touch Pad (<kbd>G</kbd> switches modes).</li>
         <li><strong>Switch POVs</strong> with <kbd>1</kbd>–<kbd>6</kbd> Alliance Stations, <kbd>R</kbd> Robot FPV, or <kbd>0</kbd> Free Orbit.</li>
-        <li><strong>Train &amp; Compete</strong> — press <kbd>T</kbd> for 6 Training Drills (with PB Ghost!) or <kbd>M</kbd> for Match &amp; Custom Auto.</li>
+        <li><strong>Train &amp; Compete</strong> — press <kbd>T</kbd> for 6 Training Drills (with PB Ghost!), <kbd>M</kbd> for FRC Match, or <kbd>B</kbd> for Bot Config &amp; CAD.</li>
       </ol>
     </aside>
 
@@ -670,6 +723,52 @@
           <button id="btn-complete-free" type="button" class="pill-btn reset-btn">Free Practice</button>
         </div>
       </div>
+    </div>
+
+    <!-- Match Results Summary Modal -->
+    <div class="training-complete-backdrop hidden" id="match-complete-overlay">
+      <section
+        class="glass-card training-complete-card match-complete-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="match-complete-title"
+      >
+        <div class="complete-badges">
+          <span class="match-alliance-badge blue" id="match-complete-alliance">BLUE ALLIANCE</span>
+          <span class="phase-badge finished" id="match-complete-phase">FINAL</span>
+        </div>
+        <h2 id="match-complete-title">FRC Match Complete</h2>
+        <div class="match-complete-hero">
+          <span class="metric-label">Final Score</span>
+          <span class="match-complete-score" id="match-complete-total">0</span>
+        </div>
+        <div class="complete-stats match-complete-stats">
+          <div class="complete-stat">
+            <span class="metric-label">Auto Score</span>
+            <span class="complete-stat-val" id="match-complete-auto">0</span>
+          </div>
+          <div class="complete-stat">
+            <span class="metric-label">Teleop Score</span>
+            <span class="complete-stat-val" id="match-complete-teleop">0</span>
+          </div>
+          <div class="complete-stat">
+            <span class="metric-label">Speakers</span>
+            <span class="complete-stat-val" id="match-complete-speakers">0</span>
+          </div>
+          <div class="complete-stat">
+            <span class="metric-label">Amps</span>
+            <span class="complete-stat-val" id="match-complete-amps">0</span>
+          </div>
+          <div class="complete-stat">
+            <span class="metric-label">Leave Bonus</span>
+            <span class="complete-stat-val" id="match-complete-leave">0 pts</span>
+          </div>
+        </div>
+        <div class="complete-actions">
+          <button id="btn-match-complete-rematch" type="button" class="pill-btn active-blue">Rematch</button>
+          <button id="btn-match-complete-close" type="button" class="pill-btn reset-btn">Close / Free Practice</button>
+        </div>
+      </section>
     </div>
 
     <div class="drop-overlay" id="drop-overlay">

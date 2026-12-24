@@ -61,6 +61,7 @@ export interface FrcSimTestHook {
   preloadNote: () => void;
   getMatchState: () => MatchStateSnapshot;
   setMatchPanelOpen: (open: boolean) => void;
+  setBotConfigOpen: (open: boolean) => void;
   // 5 High-Impact Feature & Onboarding hooks
   setMiniMapVisible: (visible: boolean) => void;
   setTouchControlsVisible: (visible: boolean) => void;
@@ -159,6 +160,7 @@ async function bootstrap(): Promise<void> {
       onHudUpdate: (snap) => hud?.render(snap),
       onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
       onToggleMatchPanel: () => hud?.toggleMatchPanel(),
+      onToggleBotConfig: () => hud?.toggleBotConfigPanel(),
       onToggleMiniMap: () => hud?.toggleMiniMap(),
       onScoreToast: (msg) => hud?.showScoreToast(msg),
       onEscape: () => hud?.handleEscape(),
@@ -213,6 +215,7 @@ async function bootstrap(): Promise<void> {
       preloadNote: () => engine.preloadNote(),
       getMatchState: () => engine.getMatchState(),
       setMatchPanelOpen: (open) => hud?.setMatchPanelOpen(open),
+      setBotConfigOpen: (open) => hud?.setBotConfigOpen(open),
       // 5 High-Impact Feature & Onboarding hooks
       setMiniMapVisible: (visible) => hud?.setMiniMapVisible(visible),
       setTouchControlsVisible: (visible) => hud?.setTouchControlsVisible(visible),

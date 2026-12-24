@@ -544,9 +544,9 @@ async function testMiniMapRangeRingGhostGamepadAndAutonBuilder(browser, errors, 
   );
 
   // =========================================================================
-  // FEATURE 4: Gamepad Mapping Visualizer & Calibration Drawer
+  // FEATURE 4: Gamepad Mapping Visualizer & Calibration Drawer (from Bot Config B)
   // =========================================================================
-  await page.evaluate(() => window.__FRC_SIM__.setMatchPanelOpen(true));
+  await page.evaluate(() => window.__FRC_SIM__.setBotConfigOpen(true));
   await sleep(200);
   await page.locator('#btn-open-gamepad').click();
   await sleep(220);
@@ -746,6 +746,7 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   await waitForLiveSim(page);
 
   await page.evaluate(() => {
+    window.__FRC_SIM__.setBotConfigOpen(false);
     window.__FRC_SIM__.setMatchPanelOpen(false);
     window.__FRC_SIM__.setMode('physics');
     window.__FRC_SIM__.setDriveMode('swerve-field');
@@ -758,6 +759,7 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
       const strip = document.querySelector('.action-strip');
       const rightStack = document.querySelector('.right-stack');
       const cadCard = document.getElementById('cad-card');
+      const botConfigPanel = document.getElementById('bot-config-panel');
       const matchPanel = document.getElementById('match-panel');
       const hudBottom = document.querySelector('.hud-bottom');
       const buttons = Array.from(document.querySelectorAll('.action-strip .pill-btn'));
@@ -768,32 +770,77 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
       };
       return {
         buttonCount: buttons.length,
+        hasStandaloneCadCard: Boolean(cadCard),
         buttons: Object.fromEntries(
           buttons.map((b) => [
             b.id,
             {
               ...rect(b),
               text: b.textContent?.trim() || '',
+              active: b.classList.contains('active'),
               clipped: b.scrollWidth > b.clientWidth + 1,
             },
           ])
         ),
         stripRect: rect(strip),
         rightStackRect: rect(rightStack),
-        cadRect: rect(cadCard),
+        botConfigVisible: botConfigPanel ? !botConfigPanel.classList.contains('hidden') : false,
+        botConfigRect:
+          botConfigPanel && !botConfigPanel.classList.contains('hidden') ? rect(botConfigPanel) : null,
         matchPanelVisible: matchPanel ? !matchPanel.classList.contains('hidden') : false,
-        matchPanelRect: matchPanel && !matchPanel.classList.contains('hidden') ? rect(matchPanel) : null,
+        matchPanelRect:
+          matchPanel && !matchPanel.classList.contains('hidden') ? rect(matchPanel) : null,
         hudBottomRect: rect(hudBottom),
       };
     });
 
   const baseline = await measureHud();
   assert(baseline.buttonCount === 10, `Expected 10 .action-strip buttons, got ${baseline.buttonCount}`);
+  assert(!baseline.hasStandaloneCadCard, 'Standalone floating #cad-card should be removed (moved into #bot-config-panel)');
+  assert(
+    !baseline.botConfigVisible && !baseline.matchPanelVisible,
+    'Both #bot-config-panel and #match-panel must be hidden by default'
+  );
+  assert(
+    baseline.buttons['btn-bot-config']?.text === 'Bot Config (B)' &&
+      baseline.buttons['btn-bot-config']?.active === false,
+    `Expected inactive 'Bot Config (B)' chip in Row 2, got ${JSON.stringify(baseline.buttons['btn-bot-config'])}`
+  );
   assert(
     Math.abs(baseline.rightStackRect.width - 348) <= 0.5 &&
-      Math.abs(baseline.stripRect.width - 348) <= 0.5 &&
-      Math.abs(baseline.cadRect.width - 348) <= 0.5,
-    `Right column widths not locked to 348px: stack=${baseline.rightStackRect.width}, strip=${baseline.stripRect.width}, cad=${baseline.cadRect.width}`
+      Math.abs(baseline.stripRect.width - 348) <= 0.5,
+    `Right column widths not locked to 348px: stack=${baseline.rightStackRect.width}, strip=${baseline.stripRect.width}`
+  );
+
+  // Verify clean separation of controls between #bot-config-panel and #match-panel
+  const panelSeparation = await page.evaluate(() => {
+    const bot = document.getElementById('bot-config-panel');
+    const match = document.getElementById('match-panel');
+    return {
+      botHasDriveModes: Boolean(bot?.querySelector('#drive-mode-group')),
+      botHasSpeedProfiles: Boolean(bot?.querySelector('#speed-profile-group')),
+      botHasGamepad: Boolean(bot?.querySelector('#btn-open-gamepad')),
+      botHasCad: Boolean(bot?.querySelector('#cad-file-input')),
+      botHasAlliance: Boolean(bot?.querySelector('#bot-alliance-group')),
+      matchHasDriveModes: Boolean(match?.querySelector('#drive-mode-group')),
+      matchHasSpeedProfiles: Boolean(match?.querySelector('#speed-profile-group')),
+      matchHasGamepad: Boolean(match?.querySelector('#btn-open-gamepad')),
+      matchHasAlliance: Boolean(match?.querySelector('#match-alliance-group')),
+      matchHasStartCta: Boolean(match?.querySelector('#btn-start-match')),
+    };
+  });
+  assert(
+    panelSeparation.botHasDriveModes &&
+      panelSeparation.botHasSpeedProfiles &&
+      panelSeparation.botHasGamepad &&
+      panelSeparation.botHasCad &&
+      panelSeparation.botHasAlliance &&
+      !panelSeparation.matchHasDriveModes &&
+      !panelSeparation.matchHasSpeedProfiles &&
+      !panelSeparation.matchHasGamepad &&
+      panelSeparation.matchHasAlliance &&
+      panelSeparation.matchHasStartCta,
+    `Bot Config / Match separation audit failed: ${JSON.stringify(panelSeparation)}`
   );
 
   let maxObservedDeltaPx = 0;
@@ -810,14 +857,6 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
           `[${stepLabel}] Button #${id} shifted on ${prop}: base=${baseBox[prop]} -> cur=${cur[prop]} (delta=${delta.toFixed(2)}px)`
         );
       }
-    }
-    for (const prop of ['x', 'y', 'width', 'height']) {
-      const delta = Math.abs(snap.cadRect[prop] - baseline.cadRect[prop]);
-      maxObservedDeltaPx = Math.max(maxObservedDeltaPx, delta);
-      assert(
-        delta <= 0.5,
-        `[${stepLabel}] #cad-card shifted on ${prop}: base=${baseline.cadRect[prop]} -> cur=${snap.cadRect[prop]} (delta=${delta.toFixed(2)}px)`
-      );
     }
   };
 
@@ -877,27 +916,52 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   );
   assertZeroShift('field-rel-field', swerveFldSnap);
 
-  // 3. Toggle Alliance Blue 9721 <-> Red 9721
-  await page.locator('#btn-alliance').click();
-  await sleep(160);
-  assertZeroShift('alliance-red', await measureHud());
-  await page.locator('#btn-alliance').click();
-  await sleep(160);
-  assertZeroShift('alliance-blue', await measureHud());
+  // 3. Open Bot Config (B) panel -> verify 348px alignment, active state, zero overlap, & Alliance sync
+  await page.locator('#btn-bot-config').click();
+  await sleep(180);
+  const configOpenSnap = await measureHud();
+  assert(
+    configOpenSnap.botConfigVisible &&
+      !configOpenSnap.matchPanelVisible &&
+      configOpenSnap.botConfigRect &&
+      configOpenSnap.buttons['btn-bot-config'].active === true,
+    'Bot Config (B) panel did not open cleanly with active button state'
+  );
+  assert(
+    Math.abs(configOpenSnap.botConfigRect.width - 348) <= 0.5 &&
+      Math.abs(configOpenSnap.botConfigRect.x - baseline.stripRect.x) <= 0.5 &&
+      configOpenSnap.botConfigRect.y >= baseline.stripRect.y + baseline.stripRect.height,
+    `Bot Config panel misaligned with 348px right stack: ${JSON.stringify(configOpenSnap.botConfigRect)}`
+  );
+  assert(
+    !rectsOverlap(configOpenSnap.rightStackRect, configOpenSnap.hudBottomRect, 1),
+    `Right stack overlaps bottom HUD bar when Bot Config is open: stack=${JSON.stringify(configOpenSnap.rightStackRect)}, bottom=${JSON.stringify(configOpenSnap.hudBottomRect)}`
+  );
+  assertZeroShift('bot-config-open', configOpenSnap);
 
-  // 4. Open & Close Match & Auton panel
+  // Toggle Alliance Red 9721 inside Bot Config -> verify state switches to 'red'
+  await page.locator('#btn-alliance-red').click();
+  await sleep(160);
+  assert((await getState(page)).alliance === 'red', 'Red 9721 button in Bot Config did not switch alliance to red');
+  assertZeroShift('alliance-red', await measureHud());
+
+  // 4. Open Match (M) panel while Bot Config is open -> verify STRICT mutual exclusion & alliance sync!
   await page.locator('#btn-match-panel').click();
   await sleep(200);
   const matchOpenSnap = await measureHud();
-  assert(matchOpenSnap.matchPanelVisible && matchOpenSnap.matchPanelRect, 'Match panel did not open on click');
   assert(
-    Math.abs(matchOpenSnap.matchPanelRect.width - 348) <= 0.5 &&
-      Math.abs(matchOpenSnap.matchPanelRect.x - baseline.cadRect.x) <= 0.5,
-    `Match panel misaligned with 348px right stack: ${JSON.stringify(matchOpenSnap.matchPanelRect)}`
+    matchOpenSnap.matchPanelVisible &&
+      !matchOpenSnap.botConfigVisible &&
+      matchOpenSnap.matchPanelRect &&
+      matchOpenSnap.buttons['btn-match-panel'].active === true &&
+      matchOpenSnap.buttons['btn-bot-config'].active === false,
+    'Opening Match (M) did not close Bot Config (B) cleanly (mutual exclusion broken)'
   );
   assert(
-    matchOpenSnap.matchPanelRect.y >= matchOpenSnap.cadRect.y + matchOpenSnap.cadRect.height,
-    `#cad-card must sit strictly above #match-panel: cad=${JSON.stringify(matchOpenSnap.cadRect)}, match=${JSON.stringify(matchOpenSnap.matchPanelRect)}`
+    Math.abs(matchOpenSnap.matchPanelRect.width - 348) <= 0.5 &&
+      Math.abs(matchOpenSnap.matchPanelRect.x - baseline.stripRect.x) <= 0.5 &&
+      matchOpenSnap.matchPanelRect.y >= baseline.stripRect.y + baseline.stripRect.height,
+    `Match panel misaligned with 348px right stack: ${JSON.stringify(matchOpenSnap.matchPanelRect)}`
   );
   assert(
     !rectsOverlap(matchOpenSnap.rightStackRect, matchOpenSnap.hudBottomRect, 1),
@@ -905,21 +969,32 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   );
   assertZeroShift('match-open', matchOpenSnap);
 
+  // Switch Alliance back to Blue from inside Match panel
+  await page.locator('#btn-match-alliance-blue').click();
+  await sleep(160);
+  assert((await getState(page)).alliance === 'blue', 'Blue Alliance button in Match panel did not switch alliance to blue');
+  assertZeroShift('alliance-blue', await measureHud());
+
+  // Close Match panel -> verify BOTH panels closed (viewport unobstructed!)
   await page.locator('#btn-match-panel').click();
   await sleep(180);
   const matchClosedSnap = await measureHud();
-  assert(!matchClosedSnap.matchPanelVisible, 'Match panel did not close on second click');
+  assert(
+    !matchClosedSnap.matchPanelVisible && !matchClosedSnap.botConfigVisible,
+    'Closing Match panel did not leave both right panels closed'
+  );
   assertZeroShift('match-closed', matchClosedSnap);
 
   report.hudZeroShiftStability = {
     desktopWidthPx: baseline.rightStackRect.width,
     buttonCount: baseline.buttonCount,
     maxObservedDeltaPx: Number(maxObservedDeltaPx.toFixed(3)),
-    cadAboveMatchVerified: true,
+    mutuallyExclusivePanelsVerified: true,
+    cleanSeparationVerified: true,
     zeroTextClipping: true,
   };
   console.log(
-    `[qa-feat] Right-Hand HUD Zero-Shift Stability PASS (10 buttons + #cad-card, maxDelta=${maxObservedDeltaPx.toFixed(3)}px <= 0.5px, width=348px, 0 clipped labels).`
+    `[qa-feat] Right-Hand HUD Zero-Shift Stability PASS (10 buttons, Bot Config (B) <-> Match (M) mutually exclusive, maxDelta=${maxObservedDeltaPx.toFixed(3)}px <= 0.5px, width=348px, 0 clipped labels).`
   );
   await context.close();
 }
