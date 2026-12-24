@@ -690,11 +690,11 @@ export class HudController {
     // Mode toggle (Visual vs Physics)
     this.modeBtnEl.addEventListener('click', () => this.engine.toggleMode(), { signal });
 
-    // Field-Relative toggle
+    // Field-Relative toggle (Swerve reference frame only)
     this.fieldRelBtnEl.addEventListener(
       'click',
       () => {
-        this.engine.setFieldRelative(!this.engine.input.isFieldRelative());
+        this.engine.toggleFieldRelative();
       },
       { signal },
     );
@@ -1277,10 +1277,11 @@ export class HudController {
   }
 
   private renderMatchHud(match: MatchStateSnapshot, trainingActive: boolean): void {
-    // 1. Top-right Drive Mode cycle pill
+    // 1. Top-right Drive Type cycle pill (Swerve -> Arcade -> Tank)
     const driveLabel = DRIVE_MODE_LABELS[match.driveMode];
+    const driveTypeName = driveLabel.short === 'SWERVE' ? 'Swerve' : driveLabel.label;
     this.driveModeBtnEl.textContent = `${driveLabel.short} (G)`;
-    this.driveModeBtnEl.title = `Drive Mode: ${driveLabel.label} (G)`;
+    this.driveModeBtnEl.title = `Drive Type: ${driveTypeName} — Cycle Swerve / Arcade / Tank (G)`;
 
     // 2. Drive Mode & Speed Profile segmented selectors inside Match Panel
     for (const btn of this.driveModeSegBtns) {
@@ -1536,12 +1537,29 @@ export class HudController {
     this.modeBtnEl.setAttribute('aria-label', modeFullLabel);
     this.modeBtnEl.className = `pill-btn mode-pill ${isPhys ? 'mode-physics' : 'mode-visual'}`;
 
-    // 6. Field-Relative toggle
+    // 6. Field-Relative / Robot-Relative Reference Frame toggle (Swerve only)
     const isSwerveMode =
       snap.match.driveMode === 'swerve-field' || snap.match.driveMode === 'swerve-robot';
-    this.fieldRelBtnEl.textContent = snap.fieldRelative ? 'FIELD-REL (F)' : 'ROBOT-REL (F)';
-    this.fieldRelBtnEl.classList.toggle('active-blue', snap.fieldRelative);
-    this.fieldRelBtnEl.classList.toggle('muted-pill', !isSwerveMode);
+    if (isSwerveMode) {
+      const isField = snap.match.driveMode === 'swerve-field';
+      this.fieldRelBtnEl.textContent = isField ? 'FIELD-REL (F)' : 'ROBOT-REL (F)';
+      this.fieldRelBtnEl.title = isField
+        ? 'Reference Frame: Field-Relative — Switch to Robot-Relative (F)'
+        : 'Reference Frame: Robot-Relative — Switch to Field-Relative (F)';
+      this.fieldRelBtnEl.classList.toggle('active-blue', isField);
+      this.fieldRelBtnEl.classList.remove('muted-pill');
+      this.fieldRelBtnEl.disabled = false;
+      this.fieldRelBtnEl.setAttribute('aria-disabled', 'false');
+      this.fieldRelBtnEl.setAttribute('aria-pressed', String(isField));
+    } else {
+      this.fieldRelBtnEl.textContent = 'ROBOT-REL';
+      this.fieldRelBtnEl.title = 'Field-Relative applies to Swerve drive';
+      this.fieldRelBtnEl.classList.remove('active-blue');
+      this.fieldRelBtnEl.classList.add('muted-pill');
+      this.fieldRelBtnEl.disabled = true;
+      this.fieldRelBtnEl.setAttribute('aria-disabled', 'true');
+      this.fieldRelBtnEl.setAttribute('aria-pressed', 'false');
+    }
 
     // 7. Alliance Bumper toggle
     this.allianceBtnEl.textContent = snap.alliance === 'blue' ? 'BLUE 9721' : 'RED 9721';

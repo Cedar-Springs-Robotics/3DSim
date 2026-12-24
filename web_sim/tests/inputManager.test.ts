@@ -343,4 +343,65 @@ describe('InputManager — keyboard focus guards & modal isolation', () => {
     expect(tank.leftTrack).toBeCloseTo(0.6, 3);
     expect(tank.rightTrack).toBeCloseTo(-0.6, 3);
   });
+
+  it('cycles Drive Type orthogonally (Swerve -> Arcade -> Tank -> Swerve) while remembering last Swerve frame, and restricts KeyF to Swerve', () => {
+    const onToggleFieldRelative = vi.fn();
+    const onCycleDriveMode = vi.fn();
+    const input = new InputManager({
+      onSelectCamera: vi.fn(),
+      onToggleMode: vi.fn(),
+      onToggleFieldRelative,
+      onCycleDriveMode,
+      onReset: vi.fn(),
+    });
+    input.attach();
+
+    const body = new FakeHTMLElement('body');
+
+    // Starts in swerve-field; cycleDriveMode steps Swerve -> Arcade -> Tank -> Swerve (field)
+    expect(input.getDriveMode()).toBe('swerve-field');
+    expect(input.isSwerveMode()).toBe(true);
+    expect(input.cycleDriveMode()).toBe('arcade');
+    expect(input.isSwerveMode()).toBe(false);
+    expect(input.cycleDriveMode()).toBe('tank');
+    expect(input.isSwerveMode()).toBe(false);
+    expect(input.cycleDriveMode()).toBe('swerve-field');
+    expect(input.isSwerveMode()).toBe(true);
+
+    // KeyF toggles Field-Rel <-> Robot-Rel while in Swerve
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyF', body));
+    expect(input.getDriveMode()).toBe('swerve-robot');
+    expect(input.isFieldRelative()).toBe(false);
+    expect(onToggleFieldRelative).toHaveBeenCalledTimes(1);
+
+    // Cycling G after switching to swerve-robot remembers swerve-robot when returning from Tank
+    expect(input.cycleDriveMode()).toBe('arcade');
+
+    // KeyF must NOT hijack the user out of Arcade or Tank
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyF', body));
+    expect(input.getDriveMode()).toBe('arcade');
+    expect(onToggleFieldRelative).toHaveBeenCalledTimes(1);
+
+    expect(input.cycleDriveMode()).toBe('tank');
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyF', body));
+    expect(input.getDriveMode()).toBe('tank');
+    expect(onToggleFieldRelative).toHaveBeenCalledTimes(1);
+
+    // Returning from Tank restores remembered swerve-robot
+    expect(input.cycleDriveMode()).toBe('swerve-robot');
+    expect(input.isSwerveMode()).toBe(true);
+    expect(input.isFieldRelative()).toBe(false);
+
+    // KeyF works again once back in Swerve
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyF', body));
+    expect(input.getDriveMode()).toBe('swerve-field');
+    expect(input.isFieldRelative()).toBe(true);
+    expect(onToggleFieldRelative).toHaveBeenCalledTimes(2);
+
+    // KeyG invokes onCycleDriveMode callback
+    fakeWin.dispatch('keydown', makeKeyEvent('KeyG', body));
+    expect(onCycleDriveMode).toHaveBeenCalledTimes(1);
+
+    input.detach();
+  });
 });

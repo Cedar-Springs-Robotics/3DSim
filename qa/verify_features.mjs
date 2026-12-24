@@ -831,14 +831,51 @@ async function testRightHudZeroShiftStability(browser, errors, report) {
   await sleep(160);
   assertZeroShift('mode-physics', await measureHud());
 
-  // 2. Cycle Drive Mode through all 4 modes
-  const expectedDriveSteps = ['swerve-robot', 'arcade', 'tank', 'swerve-field'];
-  for (const dm of expectedDriveSteps) {
+  // 2. Toggle Reference Frame (F) & Cycle Drive Type (G) cleanly across Swerve / Arcade / Tank
+  assert(
+    baseline.buttons['btn-drive-mode'].text === 'SWERVE (G)' &&
+      baseline.buttons['btn-field-rel'].text === 'FIELD-REL (F)',
+    `Unexpected baseline drive pills: ${baseline.buttons['btn-drive-mode'].text} | ${baseline.buttons['btn-field-rel'].text}`
+  );
+  await page.locator('#btn-field-rel').click();
+  await sleep(160);
+  const swerveRobSnap = await measureHud();
+  assert(
+    swerveRobSnap.buttons['btn-drive-mode'].text === 'SWERVE (G)' &&
+      swerveRobSnap.buttons['btn-field-rel'].text === 'ROBOT-REL (F)',
+    `Expected SWERVE (G) | ROBOT-REL (F), got ${swerveRobSnap.buttons['btn-drive-mode'].text} | ${swerveRobSnap.buttons['btn-field-rel'].text}`
+  );
+  assertZeroShift('field-rel-robot', swerveRobSnap);
+
+  const expectedDriveSteps = [
+    { label: 'arcade', driveText: 'ARCADE (G)', fieldText: 'ROBOT-REL', fieldDisabled: true },
+    { label: 'tank', driveText: 'TANK (G)', fieldText: 'ROBOT-REL', fieldDisabled: true },
+    { label: 'swerve-robot', driveText: 'SWERVE (G)', fieldText: 'ROBOT-REL (F)', fieldDisabled: false },
+  ];
+  for (const step of expectedDriveSteps) {
     await page.locator('#btn-drive-mode').click();
     await sleep(160);
     const snap = await measureHud();
-    assertZeroShift(`drive-${dm}`, snap);
+    const isFieldDisabled = await page.locator('#btn-field-rel').isDisabled();
+    assert(
+      snap.buttons['btn-drive-mode'].text === step.driveText &&
+        snap.buttons['btn-field-rel'].text === step.fieldText &&
+        isFieldDisabled === step.fieldDisabled,
+      `[${step.label}] Unexpected drive/frame pills: '${snap.buttons['btn-drive-mode'].text}' | '${snap.buttons['btn-field-rel'].text}' (disabled=${isFieldDisabled})`
+    );
+    assertZeroShift(`drive-${step.label}`, snap);
   }
+
+  // Flip Reference Frame back to Field-Relative
+  await page.locator('#btn-field-rel').click();
+  await sleep(160);
+  const swerveFldSnap = await measureHud();
+  assert(
+    swerveFldSnap.buttons['btn-drive-mode'].text === 'SWERVE (G)' &&
+      swerveFldSnap.buttons['btn-field-rel'].text === 'FIELD-REL (F)',
+    `Expected SWERVE (G) | FIELD-REL (F), got ${swerveFldSnap.buttons['btn-drive-mode'].text} | ${swerveFldSnap.buttons['btn-field-rel'].text}`
+  );
+  assertZeroShift('field-rel-field', swerveFldSnap);
 
   // 3. Toggle Alliance Blue 9721 <-> Red 9721
   await page.locator('#btn-alliance').click();

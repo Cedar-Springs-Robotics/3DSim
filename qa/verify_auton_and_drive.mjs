@@ -344,26 +344,105 @@ async function runVerificationAndScreenshots(browser, errors, report) {
   console.log(`[qa] Connected live: ${connBadge} (${initSt.fps} FPS)`);
 
   // =========================================================================
-  // 1. MULTI-DRIVE MODES: Cycle G hotkey across all 4 modes + dynamic legend
+  // 1. MULTI-DRIVE MODES: Orthogonal Drive Type (G) + Reference Frame (F) + dynamic legend
   // =========================================================================
-  const expectedCycle = ['swerve-robot', 'arcade', 'tank', 'swerve-field'];
+  const readDrivePills = () =>
+    page.evaluate(() => {
+      const dm = document.getElementById('btn-drive-mode');
+      const fr = document.getElementById('btn-field-rel');
+      return {
+        driveText: dm?.textContent?.trim() || '',
+        fieldText: fr?.textContent?.trim() || '',
+        fieldDisabled: Boolean(fr?.disabled),
+        fieldAriaDisabled: fr?.getAttribute('aria-disabled'),
+        fieldTitle: fr?.getAttribute('title') || '',
+        fieldActiveBlue: Boolean(fr?.classList.contains('active-blue')),
+      };
+    });
+
+  // Initial state: swerve-field -> SWERVE (G) | FIELD-REL (F)
+  let pills = await readDrivePills();
+  assert(
+    pills.driveText === 'SWERVE (G)' && pills.fieldText === 'FIELD-REL (F)' && !pills.fieldDisabled && pills.fieldActiveBlue,
+    `Initial Swerve pills unexpected: ${JSON.stringify(pills)}`
+  );
+
+  // Press F in Swerve -> swerve-robot (SWERVE (G) | ROBOT-REL (F))
+  await page.keyboard.press('KeyF');
+  await sleep(220);
+  assert((await getMatchState(page)).driveMode === 'swerve-robot', 'Hotkey F in Swerve should toggle to swerve-robot');
+  pills = await readDrivePills();
+  assert(
+    pills.driveText === 'SWERVE (G)' && pills.fieldText === 'ROBOT-REL (F)' && !pills.fieldDisabled && !pills.fieldActiveBlue,
+    `Robot-Rel Swerve pills unexpected: ${JSON.stringify(pills)}`
+  );
+
+  // Press G -> arcade (ARCADE (G) | ROBOT-REL disabled), then verify F does NOT exit Arcade
+  await page.keyboard.press('KeyG');
+  await sleep(260);
+  assert((await getMatchState(page)).driveMode === 'arcade', `Hotkey G from swerve-robot expected 'arcade'`);
+  pills = await readDrivePills();
+  assert(
+    pills.driveText === 'ARCADE (G)' &&
+      pills.fieldText === 'ROBOT-REL' &&
+      pills.fieldDisabled &&
+      pills.fieldAriaDisabled === 'true' &&
+      pills.fieldTitle === 'Field-Relative applies to Swerve drive',
+    `Arcade pills unexpected: ${JSON.stringify(pills)}`
+  );
+  await page.keyboard.press('KeyF');
+  await sleep(160);
+  assert((await getMatchState(page)).driveMode === 'arcade', 'Hotkey F must NOT hijack user out of Arcade');
+
+  // Press G -> tank (TANK (G) | ROBOT-REL disabled), verify legend + verify F does NOT exit Tank
+  await page.keyboard.press('KeyG');
+  await sleep(260);
+  assert((await getMatchState(page)).driveMode === 'tank', `Hotkey G from arcade expected 'tank'`);
+  pills = await readDrivePills();
+  assert(
+    pills.driveText === 'TANK (G)' &&
+      pills.fieldText === 'ROBOT-REL' &&
+      pills.fieldDisabled &&
+      pills.fieldAriaDisabled === 'true' &&
+      pills.fieldTitle === 'Field-Relative applies to Swerve drive',
+    `Tank pills unexpected: ${JSON.stringify(pills)}`
+  );
+  const tankLegendText = (await page.locator('#controls-hint').textContent())?.trim() || '';
+  assert(
+    tankLegendText.toLowerCase().includes('left') && tankLegendText.toLowerCase().includes('right'),
+    `Tank mode controls legend did not update cleanly: '${tankLegendText}'`
+  );
+  await page.keyboard.press('KeyF');
+  await sleep(160);
+  assert((await getMatchState(page)).driveMode === 'tank', 'Hotkey F must NOT hijack user out of Tank');
+
+  // Press G -> returns to remembered swerve-robot (SWERVE (G) | ROBOT-REL (F) enabled)
+  await page.keyboard.press('KeyG');
+  await sleep(260);
+  assert(
+    (await getMatchState(page)).driveMode === 'swerve-robot',
+    'Hotkey G from tank should return to remembered swerve-robot'
+  );
+  pills = await readDrivePills();
+  assert(
+    pills.driveText === 'SWERVE (G)' && pills.fieldText === 'ROBOT-REL (F)' && !pills.fieldDisabled,
+    `Returned Swerve (robot-rel) pills unexpected: ${JSON.stringify(pills)}`
+  );
+
+  // Press F -> back to swerve-field, then verify G cycles arcade -> tank -> swerve-field
+  await page.keyboard.press('KeyF');
+  await sleep(220);
+  assert((await getMatchState(page)).driveMode === 'swerve-field', 'Hotkey F should return to swerve-field');
+  const expectedCycle = ['arcade', 'tank', 'swerve-field'];
   const observedCycle = [];
-  let tankLegendText = '';
   for (const exp of expectedCycle) {
     await page.keyboard.press('KeyG');
     await sleep(260);
     const ms = await getMatchState(page);
     observedCycle.push(ms.driveMode);
     assert(ms.driveMode === exp, `Hotkey G expected '${exp}', got '${ms.driveMode}'`);
-    if (exp === 'tank') {
-      tankLegendText = (await page.locator('#controls-hint').textContent())?.trim() || '';
-      assert(
-        tankLegendText.toLowerCase().includes('left') && tankLegendText.toLowerCase().includes('right'),
-        `Tank mode controls legend did not update cleanly: '${tankLegendText}'`
-      );
-    }
   }
-  console.log(`[qa] Hotkey G cycled all 4 modes: ${observedCycle.join(' -> ')}`);
+  console.log(`[qa] Orthogonal Drive Type (G: ${observedCycle.join(' -> ')}) & Reference Frame (F) verified cleanly.`);
 
   // Open Match Panel via M hotkey & verify clean open + CAD auto-collapse
   await page.keyboard.press('KeyM');

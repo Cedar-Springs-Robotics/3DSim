@@ -1362,8 +1362,21 @@ button:disabled {
   border-color: rgba(56, 189, 248, 0.55);
 }
 
-.pill-btn.muted-pill {
-  opacity: 0.55;
+.pill-btn.muted-pill,
+.pill-btn:disabled {
+  opacity: 0.48;
+  color: #94a3b8;
+  border-color: rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.62);
+  cursor: not-allowed;
+}
+
+.pill-btn.muted-pill:hover,
+.pill-btn:disabled:hover {
+  transform: none;
+  color: #94a3b8;
+  border-color: rgba(148, 163, 184, 0.18);
+  background: rgba(15, 23, 42, 0.62);
 }
 
 /* Top-Center Live Match Scoreboard Pill */

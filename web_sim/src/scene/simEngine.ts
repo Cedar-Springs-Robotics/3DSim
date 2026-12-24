@@ -6,7 +6,6 @@ import {
   DEFAULT_ROBOT_HEADING_DEG,
   DEFAULT_ROBOT_X,
   DEFAULT_ROBOT_Y,
-  DRIVE_MODE_ORDER,
   INTAKE_RANGE_M,
   RED_AMP_WPI,
   RED_SPEAKER_WPI,
@@ -326,6 +325,12 @@ export class SimEngine {
     this.setDriveMode(enabled ? 'swerve-field' : 'swerve-robot');
   }
 
+  public toggleFieldRelative(): boolean {
+    if (!this.input.isSwerveMode()) return false;
+    this.setFieldRelative(!this.input.isFieldRelative());
+    return true;
+  }
+
   public setDriveMode(mode: DriveMode): void {
     this.input.setDriveMode(mode);
     this.localSim.setDriveMode(mode);
@@ -337,8 +342,7 @@ export class SimEngine {
   }
 
   public cycleDriveMode(): DriveMode {
-    const idx = DRIVE_MODE_ORDER.indexOf(this.input.getDriveMode());
-    const next = DRIVE_MODE_ORDER[(idx + 1) % DRIVE_MODE_ORDER.length];
+    const next = this.input.cycleDriveMode();
     this.setDriveMode(next);
     return next;
   }

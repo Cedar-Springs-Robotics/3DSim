@@ -1,5 +1,4 @@
 import {
-  DRIVE_MODE_ORDER,
   PRECISION_SPEED_SCALE,
   SPEED_PROFILES,
 } from './constants';
@@ -91,6 +90,7 @@ export function sanitizeGamepadCalibration(
 export class InputManager {
   private pressedKeys = new Set<string>();
   private driveMode: DriveMode = 'swerve-field';
+  private lastSwerveMode: 'swerve-field' | 'swerve-robot' = 'swerve-field';
   private speedProfile: SpeedProfile = 'standard';
 
   private overrideSwerve: { vx: number; vy: number; omega: number } | null = null;
@@ -204,13 +204,24 @@ export class InputManager {
     return this.driveMode;
   }
 
+  public isSwerveMode(): boolean {
+    return this.driveMode === 'swerve-field' || this.driveMode === 'swerve-robot';
+  }
+
   public setDriveMode(mode: DriveMode): void {
     this.driveMode = mode;
+    if (mode === 'swerve-field' || mode === 'swerve-robot') {
+      this.lastSwerveMode = mode;
+    }
   }
 
   public cycleDriveMode(): DriveMode {
-    const idx = DRIVE_MODE_ORDER.indexOf(this.driveMode);
-    const next = DRIVE_MODE_ORDER[(idx + 1) % DRIVE_MODE_ORDER.length];
+    const next: DriveMode =
+      this.driveMode === 'arcade'
+        ? 'tank'
+        : this.driveMode === 'tank'
+          ? this.lastSwerveMode
+          : 'arcade';
     this.driveMode = next;
     return next;
   }
@@ -228,7 +239,9 @@ export class InputManager {
   }
 
   public setFieldRelative(value: boolean): void {
-    this.driveMode = value ? 'swerve-field' : 'swerve-robot';
+    const mode: DriveMode = value ? 'swerve-field' : 'swerve-robot';
+    this.driveMode = mode;
+    this.lastSwerveMode = mode;
   }
 
   public setProgrammaticDrive(vx: number | null, vy = 0, omega = 0): void {
@@ -339,6 +352,9 @@ export class InputManager {
 
     if (e.code === 'KeyF') {
       e.preventDefault();
+      if (!this.isSwerveMode()) {
+        return;
+      }
       this.setFieldRelative(!this.isFieldRelative());
       this.callbacks.onToggleFieldRelative();
       return;

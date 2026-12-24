@@ -48,8 +48,8 @@ export const DRIVE_MODE_ORDER: readonly DriveMode[] = [
 ];
 
 export const DRIVE_MODE_LABELS: Record<DriveMode, { short: string; label: string }> = {
-  'swerve-field': { short: 'SWERVE FLD', label: 'Swerve (Field-Rel)' },
-  'swerve-robot': { short: 'SWERVE ROB', label: 'Swerve (Robot-Rel)' },
+  'swerve-field': { short: 'SWERVE', label: 'Swerve (Field-Rel)' },
+  'swerve-robot': { short: 'SWERVE', label: 'Swerve (Robot-Rel)' },
   arcade: { short: 'ARCADE', label: 'Arcade Drive' },
   tank: { short: 'TANK', label: 'Tank Drive' },
 };
