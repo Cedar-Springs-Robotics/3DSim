@@ -418,21 +418,55 @@ button:disabled {
   color: #f1f5f9;
 }
 
-/* Top-Right Controls & CAD Panel */
+/* Top-Right Controls & CAD Panel — Zero-Shift Fixed Desktop Column */
 .right-stack {
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: stretch;
   gap: 8px;
   pointer-events: none;
-  max-width: 440px;
+  width: 348px;
+  flex-shrink: 0;
 }
 
 .action-strip {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 6px;
+}
+
+.action-strip .pill-btn {
+  width: 100%;
+  min-width: 0;
+  grid-column: span 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 6px 6px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.action-strip .pill-btn:hover {
+  transform: none;
+}
+
+.action-strip .pill-btn:active:not(:disabled) {
+  transform: none;
+}
+
+.action-strip #btn-touch-toggle {
+  grid-column: span 3;
+}
+
+.action-strip #btn-onboarding-help {
+  grid-column: span 1;
+  padding: 6px 0;
 }
 
 .pill-btn {
@@ -1092,7 +1126,7 @@ button:disabled {
 
 /* CAD Import Panel */
 .cad-card {
-  width: 268px;
+  width: 100%;
 }
 
 .cad-header {
@@ -1454,7 +1488,7 @@ button:disabled {
 
 /* Collapsible Match, Auton & Drive Panel (Right Stack) */
 .match-panel {
-  width: 312px;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1719,6 +1753,7 @@ button:disabled {
 
   .action-strip {
     pointer-events: auto;
+    display: flex;
     flex-wrap: nowrap;
     justify-content: flex-start;
     overflow-x: auto;
@@ -1737,10 +1772,35 @@ button:disabled {
   }
 
   .action-strip .pill-btn {
+    width: auto;
+    grid-column: auto;
     flex-shrink: 0;
     padding: 6px 10px;
     font-size: 11px;
     white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .action-strip #btn-mode-toggle {
+    min-width: 108px;
+  }
+
+  .action-strip #btn-drive-mode {
+    min-width: 126px;
+  }
+
+  .action-strip #btn-field-rel {
+    min-width: 108px;
+  }
+
+  .action-strip #btn-alliance {
+    min-width: 92px;
+  }
+
+  .action-strip #btn-onboarding-help {
+    min-width: 32px;
+    padding: 6px 9px;
   }
 
   .training-pill,

@@ -733,6 +733,160 @@ async function testMiniMapRangeRingGhostGamepadAndAutonBuilder(browser, errors, 
   await context.close();
 }
 
+async function testRightHudZeroShiftStability(browser, errors, report) {
+  console.log('\n=== CHECK 7b: Desktop 1280x720 Right-Hand HUD Zero-Shift Pixel Stability ===');
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 720 },
+    deviceScaleFactor: 1,
+  });
+  const page = await context.newPage();
+  attachStrictErrorListeners(page, 'hud-stability', errors);
+
+  await page.goto(WEB_URL, { waitUntil: 'networkidle' });
+  await waitForLiveSim(page);
+
+  await page.evaluate(() => {
+    window.__FRC_SIM__.setMatchPanelOpen(false);
+    window.__FRC_SIM__.setMode('physics');
+    window.__FRC_SIM__.setDriveMode('swerve-field');
+    window.__FRC_SIM__.setAlliance('blue');
+  });
+  await sleep(250);
+
+  const measureHud = () =>
+    page.evaluate(() => {
+      const strip = document.querySelector('.action-strip');
+      const rightStack = document.querySelector('.right-stack');
+      const cadCard = document.getElementById('cad-card');
+      const matchPanel = document.getElementById('match-panel');
+      const hudBottom = document.querySelector('.hud-bottom');
+      const buttons = Array.from(document.querySelectorAll('.action-strip .pill-btn'));
+      const rect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      };
+      return {
+        buttonCount: buttons.length,
+        buttons: Object.fromEntries(
+          buttons.map((b) => [
+            b.id,
+            {
+              ...rect(b),
+              text: b.textContent?.trim() || '',
+              clipped: b.scrollWidth > b.clientWidth + 1,
+            },
+          ])
+        ),
+        stripRect: rect(strip),
+        rightStackRect: rect(rightStack),
+        cadRect: rect(cadCard),
+        matchPanelVisible: matchPanel ? !matchPanel.classList.contains('hidden') : false,
+        matchPanelRect: matchPanel && !matchPanel.classList.contains('hidden') ? rect(matchPanel) : null,
+        hudBottomRect: rect(hudBottom),
+      };
+    });
+
+  const baseline = await measureHud();
+  assert(baseline.buttonCount === 10, `Expected 10 .action-strip buttons, got ${baseline.buttonCount}`);
+  assert(
+    Math.abs(baseline.rightStackRect.width - 348) <= 0.5 &&
+      Math.abs(baseline.stripRect.width - 348) <= 0.5 &&
+      Math.abs(baseline.cadRect.width - 348) <= 0.5,
+    `Right column widths not locked to 348px: stack=${baseline.rightStackRect.width}, strip=${baseline.stripRect.width}, cad=${baseline.cadRect.width}`
+  );
+
+  let maxObservedDeltaPx = 0;
+  const assertZeroShift = (stepLabel, snap) => {
+    for (const [id, baseBox] of Object.entries(baseline.buttons)) {
+      const cur = snap.buttons[id];
+      assert(cur, `[${stepLabel}] Missing button #${id}`);
+      assert(!cur.clipped, `[${stepLabel}] Button #${id} text clipped/overflowed: '${cur.text}'`);
+      for (const prop of ['x', 'y', 'width', 'height']) {
+        const delta = Math.abs(cur[prop] - baseBox[prop]);
+        maxObservedDeltaPx = Math.max(maxObservedDeltaPx, delta);
+        assert(
+          delta <= 0.5,
+          `[${stepLabel}] Button #${id} shifted on ${prop}: base=${baseBox[prop]} -> cur=${cur[prop]} (delta=${delta.toFixed(2)}px)`
+        );
+      }
+    }
+    for (const prop of ['x', 'y', 'width', 'height']) {
+      const delta = Math.abs(snap.cadRect[prop] - baseline.cadRect[prop]);
+      maxObservedDeltaPx = Math.max(maxObservedDeltaPx, delta);
+      assert(
+        delta <= 0.5,
+        `[${stepLabel}] #cad-card shifted on ${prop}: base=${baseline.cadRect[prop]} -> cur=${snap.cadRect[prop]} (delta=${delta.toFixed(2)}px)`
+      );
+    }
+  };
+
+  assertZeroShift('baseline', baseline);
+
+  // 1. Toggle Physics <-> Visual
+  await page.locator('#btn-mode-toggle').click();
+  await sleep(160);
+  assertZeroShift('mode-visual', await measureHud());
+  await page.locator('#btn-mode-toggle').click();
+  await sleep(160);
+  assertZeroShift('mode-physics', await measureHud());
+
+  // 2. Cycle Drive Mode through all 4 modes
+  const expectedDriveSteps = ['swerve-robot', 'arcade', 'tank', 'swerve-field'];
+  for (const dm of expectedDriveSteps) {
+    await page.locator('#btn-drive-mode').click();
+    await sleep(160);
+    const snap = await measureHud();
+    assertZeroShift(`drive-${dm}`, snap);
+  }
+
+  // 3. Toggle Alliance Blue 9721 <-> Red 9721
+  await page.locator('#btn-alliance').click();
+  await sleep(160);
+  assertZeroShift('alliance-red', await measureHud());
+  await page.locator('#btn-alliance').click();
+  await sleep(160);
+  assertZeroShift('alliance-blue', await measureHud());
+
+  // 4. Open & Close Match & Auton panel
+  await page.locator('#btn-match-panel').click();
+  await sleep(200);
+  const matchOpenSnap = await measureHud();
+  assert(matchOpenSnap.matchPanelVisible && matchOpenSnap.matchPanelRect, 'Match panel did not open on click');
+  assert(
+    Math.abs(matchOpenSnap.matchPanelRect.width - 348) <= 0.5 &&
+      Math.abs(matchOpenSnap.matchPanelRect.x - baseline.cadRect.x) <= 0.5,
+    `Match panel misaligned with 348px right stack: ${JSON.stringify(matchOpenSnap.matchPanelRect)}`
+  );
+  assert(
+    matchOpenSnap.matchPanelRect.y >= matchOpenSnap.cadRect.y + matchOpenSnap.cadRect.height,
+    `#cad-card must sit strictly above #match-panel: cad=${JSON.stringify(matchOpenSnap.cadRect)}, match=${JSON.stringify(matchOpenSnap.matchPanelRect)}`
+  );
+  assert(
+    !rectsOverlap(matchOpenSnap.rightStackRect, matchOpenSnap.hudBottomRect, 1),
+    `Right stack overlaps bottom HUD bar when Match panel is open: stack=${JSON.stringify(matchOpenSnap.rightStackRect)}, bottom=${JSON.stringify(matchOpenSnap.hudBottomRect)}`
+  );
+  assertZeroShift('match-open', matchOpenSnap);
+
+  await page.locator('#btn-match-panel').click();
+  await sleep(180);
+  const matchClosedSnap = await measureHud();
+  assert(!matchClosedSnap.matchPanelVisible, 'Match panel did not close on second click');
+  assertZeroShift('match-closed', matchClosedSnap);
+
+  report.hudZeroShiftStability = {
+    desktopWidthPx: baseline.rightStackRect.width,
+    buttonCount: baseline.buttonCount,
+    maxObservedDeltaPx: Number(maxObservedDeltaPx.toFixed(3)),
+    cadAboveMatchVerified: true,
+    zeroTextClipping: true,
+  };
+  console.log(
+    `[qa-feat] Right-Hand HUD Zero-Shift Stability PASS (10 buttons + #cad-card, maxDelta=${maxObservedDeltaPx.toFixed(3)}px <= 0.5px, width=348px, 0 clipped labels).`
+  );
+  await context.close();
+}
+
 async function testMobileTouchControls(browser, errors, report) {
   console.log('\n=== CHECK 8: Mobile 390x844 Virtual Touch Joysticks & Action Pads ===');
   const context = await browser.newContext({
@@ -957,6 +1111,7 @@ async function main() {
   try {
     await testOnboardingAndOfflineBackoff(browser, errors, report);
     await testMiniMapRangeRingGhostGamepadAndAutonBuilder(browser, errors, report);
+    await testRightHudZeroShiftStability(browser, errors, report);
     await testMobileTouchControls(browser, errors, report);
   } finally {
     await browser.close();

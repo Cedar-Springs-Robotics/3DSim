@@ -502,6 +502,7 @@ export class HudController {
   private setCadCollapsed(collapsed: boolean): void {
     this.cadBodyEl.classList.toggle('collapsed', collapsed);
     this.cadToggleBtnEl.textContent = collapsed ? 'CAD Import ▸' : 'CAD Import ▾';
+    this.cadToggleBtnEl.setAttribute('aria-expanded', String(!collapsed));
   }
 
   private setTelemetryCollapsed(collapsed: boolean): void {
@@ -1269,6 +1270,7 @@ export class HudController {
     // 1. Top-right Drive Mode cycle pill
     const driveLabel = DRIVE_MODE_LABELS[match.driveMode];
     this.driveModeBtnEl.textContent = `${driveLabel.short} (G)`;
+    this.driveModeBtnEl.title = `Drive Mode: ${driveLabel.label} (G)`;
 
     // 2. Drive Mode & Speed Profile segmented selectors inside Match Panel
     for (const btn of this.driveModeSegBtns) {
@@ -1515,16 +1517,12 @@ export class HudController {
       btn.classList.toggle('active', id === snap.camera);
     }
 
-    // 5. Mode toggle pill (Physics vs Visual-Only — compact label on mobile so it stays visible!)
+    // 5. Mode toggle pill (compact consistent label so fixed grid buttons never shift)
     const isPhys = snap.mode === 'physics';
-    const compact = this.isCompactViewport();
-    this.modeBtnEl.textContent = isPhys
-      ? compact
-        ? 'PHYSICS (P)'
-        : 'PHYSICS INTERACTION (P)'
-      : compact
-        ? 'VISUAL (P)'
-        : 'VISUAL ONLY (P)';
+    const modeFullLabel = isPhys ? 'Physics Interaction (P)' : 'Visual Only (P)';
+    this.modeBtnEl.textContent = isPhys ? 'PHYSICS (P)' : 'VISUAL (P)';
+    this.modeBtnEl.title = modeFullLabel;
+    this.modeBtnEl.setAttribute('aria-label', modeFullLabel);
     this.modeBtnEl.className = `pill-btn mode-pill ${isPhys ? 'mode-physics' : 'mode-visual'}`;
 
     // 6. Field-Relative toggle

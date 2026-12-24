@@ -168,37 +168,132 @@
 
         <div class="right-stack">
           <div class="action-strip">
-            <button id="btn-mode-toggle" type="button" class="pill-btn mode-pill mode-physics">
-              PHYSICS INTERACTION (P)
+            <button
+              id="btn-mode-toggle"
+              type="button"
+              class="pill-btn mode-pill mode-physics"
+              title="Physics Interaction (P)"
+              aria-label="Physics Interaction (P)"
+            >
+              PHYSICS (P)
             </button>
-            <button id="btn-match-panel" type="button" class="pill-btn match-btn">
-              Match &amp; Auton (M)
+            <button
+              id="btn-match-panel"
+              type="button"
+              class="pill-btn match-btn"
+              title="Match, Auton &amp; Drive Controls (M)"
+            >
+              Match (M)
             </button>
-            <button id="btn-drive-mode" type="button" class="pill-btn drive-mode-btn">
-              SWERVE FIELD (G)
+            <button
+              id="btn-training-drawer"
+              type="button"
+              class="pill-btn training-btn"
+              title="Driver Training Drills (T)"
+            >
+              Training (T)
             </button>
-            <button id="btn-training-drawer" type="button" class="pill-btn training-btn">
-              Training Drills (T)
+            <button
+              id="btn-drive-mode"
+              type="button"
+              class="pill-btn drive-mode-btn"
+              title="Drive Mode: Swerve (Field-Rel) (G)"
+            >
+              SWERVE FLD (G)
             </button>
-            <button id="btn-field-rel" type="button" class="pill-btn active-blue">
+            <button
+              id="btn-field-rel"
+              type="button"
+              class="pill-btn active-blue"
+              title="Toggle Field-Relative / Robot-Relative Swerve (F)"
+            >
               FIELD-REL (F)
             </button>
-            <button id="btn-alliance" type="button" class="pill-btn alliance-blue">
+            <button
+              id="btn-alliance"
+              type="button"
+              class="pill-btn alliance-blue"
+              title="Toggle Alliance Bumper Color"
+            >
               BLUE 9721
             </button>
-            <button id="btn-minimap-toggle" type="button" class="pill-btn">
+            <button
+              id="btn-minimap-toggle"
+              type="button"
+              class="pill-btn"
+              title="Toggle 2D Field Radar Mini-Map (N)"
+            >
               Mini-Map (N)
             </button>
-            <button id="btn-touch-toggle" type="button" class="pill-btn">
+            <button
+              id="btn-touch-toggle"
+              type="button"
+              class="pill-btn"
+              title="Toggle Virtual Touch Joysticks"
+            >
               Touch Pad
             </button>
-            <button id="btn-reset" type="button" class="pill-btn reset-btn">
+            <button
+              id="btn-reset"
+              type="button"
+              class="pill-btn reset-btn"
+              title="Reset Robot &amp; Field Game Pieces (Backspace)"
+            >
               Reset Field (⌫)
             </button>
-            <button id="btn-onboarding-help" type="button" class="pill-btn help-btn" title="Quick-Start Guide" aria-label="Quick-Start Guide">
+            <button
+              id="btn-onboarding-help"
+              type="button"
+              class="pill-btn help-btn"
+              title="Quick-Start Guide"
+              aria-label="Quick-Start Guide"
+            >
               ?
             </button>
           </div>
+
+          <section class="glass-card cad-card" id="cad-card">
+            <div class="cad-header">
+              <button
+                id="btn-cad-panel-toggle"
+                type="button"
+                class="cad-toggle-btn"
+                aria-expanded="false"
+                aria-controls="cad-panel-body"
+              >
+                CAD Import ▸
+              </button>
+              <button id="btn-cad-reset" type="button" class="small-btn">Default Robot</button>
+            </div>
+            <div class="cad-body collapsed" id="cad-panel-body">
+              <div class="cad-status-row">
+                <span class="inline-spinner hidden" id="cad-spinner" aria-hidden="true"></span>
+                <div class="cad-status" id="cad-status">Default REV MAXSwerve (9721)</div>
+              </div>
+              <label class="cad-file-label" id="cad-file-label">
+                Load .glb / .gltf (or drop anywhere)
+                <input id="cad-file-input" type="file" accept=".glb,.gltf" />
+              </label>
+              <div class="cad-selects">
+                <label>
+                  Unit Scale
+                  <select id="cad-scale">
+                    <option value="meters" selected>Meters (1.0)</option>
+                    <option value="millimeters">Millimeters (0.001)</option>
+                    <option value="inches">Inches (0.0254)</option>
+                  </select>
+                </label>
+                <label>
+                  Orientation
+                  <select id="cad-rotation">
+                    <option value="y-up" selected>Standard Y-up</option>
+                    <option value="z-up">CAD Z-up → Y-up</option>
+                    <option value="yaw-90">+90° Yaw</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </section>
 
           <!-- Collapsible Match, Auton & Drive Config Panel -->
           <section class="glass-card match-panel hidden" id="match-panel" aria-label="Match, Auton & Drive Controls">
@@ -257,43 +352,6 @@
                 <button id="btn-action-intake" type="button" class="match-act-btn">Intake (Z)</button>
                 <button id="btn-action-speaker" type="button" class="match-act-btn accent">Speaker (X)</button>
                 <button id="btn-action-amp" type="button" class="match-act-btn">Amp (C)</button>
-              </div>
-            </div>
-          </section>
-
-          <section class="glass-card cad-card">
-            <div class="cad-header">
-              <button id="btn-cad-panel-toggle" type="button" class="cad-toggle-btn">
-                CAD Import ▾
-              </button>
-              <button id="btn-cad-reset" type="button" class="small-btn">Default Robot</button>
-            </div>
-            <div class="cad-body" id="cad-panel-body">
-              <div class="cad-status-row">
-                <span class="inline-spinner hidden" id="cad-spinner" aria-hidden="true"></span>
-                <div class="cad-status" id="cad-status">Default REV MAXSwerve (9721)</div>
-              </div>
-              <label class="cad-file-label" id="cad-file-label">
-                Load .glb / .gltf (or drop anywhere)
-                <input id="cad-file-input" type="file" accept=".glb,.gltf" />
-              </label>
-              <div class="cad-selects">
-                <label>
-                  Unit Scale
-                  <select id="cad-scale">
-                    <option value="meters" selected>Meters (1.0)</option>
-                    <option value="millimeters">Millimeters (0.001)</option>
-                    <option value="inches">Inches (0.0254)</option>
-                  </select>
-                </label>
-                <label>
-                  Orientation
-                  <select id="cad-rotation">
-                    <option value="y-up" selected>Standard Y-up</option>
-                    <option value="z-up">CAD Z-up → Y-up</option>
-                    <option value="yaw-90">+90° Yaw</option>
-                  </select>
-                </label>
               </div>
             </div>
           </section>
