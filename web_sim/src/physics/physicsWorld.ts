@@ -539,14 +539,20 @@ export class PhysicsWorld {
 
   /**
    * Advances physics world by `dtSec`.
-   * In Physics mode, drives the dynamic 55 kg robot body toward WPILib target pose via velocity tracking
-   * so real wall collisions stop the robot and 5 kg game pieces scatter realistically.
+   * In Physics mode, drives the dynamic 55 kg robot body either directly via achieved field velocity
+   * (`useDirectVelocity = true` for manual driving & Local Sim, preventing invisible-wall windup
+   * and framerate-dependent speed caps) or via incremental proportional position tracking
+   * (`useDirectVelocity = false` for exact NT4 Auton waypoint tracking and legacy callers).
    */
   public step(
     dtSec: number,
     targetX: number,
     targetZ: number,
     targetYawRad: number,
+    targetVxThree?: number,
+    targetVzThree?: number,
+    targetOmegaRad?: number,
+    useDirectVelocity = false,
   ): PhysicsRobotPose {
     if (!this.initialized || !this.world || !this.robotBody) {
       return {
@@ -578,17 +584,27 @@ export class PhysicsWorld {
 
     const dt = Math.min(Math.max(dtSec, 1 / 240), 1 / 25);
     const prevBodyPos = this.mode === 'physics' ? this.robotBody.translation() : null;
+    const hasFiniteVel =
+      useDirectVelocity &&
+      Number.isFinite(targetVxThree) &&
+      Number.isFinite(targetVzThree) &&
+      Number.isFinite(targetOmegaRad);
+
+    let directVelActive = false;
 
     if (this.mode === 'physics') {
+      let didTeleport = false;
       if (!this.hasPrevTarget) {
         this.teleportRobot(targetX, targetZ, targetYawRad);
+        didTeleport = true;
       } else {
         const jumpDist = Math.hypot(targetX - this.prevTargetX, targetZ - this.prevTargetZ);
         if (jumpDist > 1.2) {
-          // Teleport detected (e.g. robot reset from NT4)
+          // Teleport detected (e.g. robot reset or Auton start from NT4)
           this.teleportRobot(targetX, targetZ, targetYawRad);
-        } else {
-          // Apply incremental WPILib delta to goal
+          didTeleport = true;
+        } else if (!hasFiniteVel) {
+          // Apply incremental WPILib delta to goal (for exact NT4 Auton / legacy tracking)
           this.goalX += targetX - this.prevTargetX;
           this.goalZ += targetZ - this.prevTargetZ;
           this.goalYaw = wrapAngleRad(this.goalYaw + wrapAngleRad(targetYawRad - this.prevTargetYaw));
@@ -598,32 +614,59 @@ export class PhysicsWorld {
         this.prevTargetYaw = targetYawRad;
       }
 
-      const pos = this.robotBody.translation();
-      const rot = this.robotBody.rotation();
-      const currentYaw = 2 * Math.atan2(rot.y, rot.w);
+      if (!didTeleport) {
+        const pos = this.robotBody.translation();
+        const rot = this.robotBody.rotation();
+        const currentYaw = 2 * Math.atan2(rot.y, rot.w);
 
-      // Proportional velocity controller toward goal (with crisp response + realistic force)
-      const errX = this.goalX - pos.x;
-      const errZ = this.goalZ - pos.z;
-      const errYaw = wrapAngleRad(this.goalYaw - currentYaw);
+        const maxLinSpeed = 6.5;
+        const maxAngSpeed = 7.5;
 
-      const kpLinear = 16.0;
-      const kpAngular = 14.0;
-      const maxLinSpeed = 6.5;
-      const maxAngSpeed = 6.0;
+        let vx: number;
+        let vz: number;
+        let vyaw: number;
 
-      let vx = errX * kpLinear;
-      let vz = errZ * kpLinear;
-      const speed = Math.hypot(vx, vz);
-      if (speed > maxLinSpeed) {
-        vx = (vx / speed) * maxLinSpeed;
-        vz = (vz / speed) * maxLinSpeed;
+        if (hasFiniteVel) {
+          directVelActive = true;
+          vx = targetVxThree!;
+          vz = targetVzThree!;
+          const speed = Math.hypot(vx, vz);
+          if (speed > maxLinSpeed) {
+            vx = (vx / speed) * maxLinSpeed;
+            vz = (vz / speed) * maxLinSpeed;
+          }
+          // Drive at exact angular velocity while smoothly correcting any collision yaw drift
+          // toward targetYawRad (convex combination: 10 * dt <= 0.40, zero overshoot at 25-240 FPS)
+          const predictedYaw = wrapAngleRad(currentYaw + targetOmegaRad! * dt);
+          const yawDrift = wrapAngleRad(targetYawRad - predictedYaw);
+          const kpYawSync = 10.0;
+          vyaw = Math.max(
+            -maxAngSpeed,
+            Math.min(maxAngSpeed, targetOmegaRad! + yawDrift * kpYawSync),
+          );
+        } else {
+          // Proportional velocity controller toward goal (with crisp response + realistic force)
+          const errX = this.goalX - pos.x;
+          const errZ = this.goalZ - pos.z;
+          const errYaw = wrapAngleRad(this.goalYaw - currentYaw);
+
+          const kpLinear = 16.0;
+          const kpAngular = 14.0;
+
+          vx = errX * kpLinear;
+          vz = errZ * kpLinear;
+          const speed = Math.hypot(vx, vz);
+          if (speed > maxLinSpeed) {
+            vx = (vx / speed) * maxLinSpeed;
+            vz = (vz / speed) * maxLinSpeed;
+          }
+          vyaw = Math.max(-maxAngSpeed, Math.min(maxAngSpeed, errYaw * kpAngular));
+        }
+
+        this.robotBody.setLinvel({ x: vx, y: 0, z: vz }, true);
+        this.robotBody.setAngvel({ x: 0, y: vyaw, z: 0 }, true);
+        this.robotBody.wakeUp();
       }
-      const vyaw = Math.max(-maxAngSpeed, Math.min(maxAngSpeed, errYaw * kpAngular));
-
-      this.robotBody.setLinvel({ x: vx, y: 0, z: vz }, true);
-      this.robotBody.setAngvel({ x: 0, y: vyaw, z: 0 }, true);
-      this.robotBody.wakeUp();
     } else {
       // Keep prevTarget updated while in visual mode
       this.prevTargetX = targetX;
@@ -644,14 +687,22 @@ export class PhysicsWorld {
           ? Math.hypot(pos.x - prevBodyPos.x, pos.z - prevBodyPos.z) / dt
           : 0;
 
-      // Anti-windup: if a wall or stage pillar blocked the robot, keep goal close to actual body
-      const lagX = this.goalX - pos.x;
-      const lagZ = this.goalZ - pos.z;
-      const lagDist = Math.hypot(lagX, lagZ);
-      const maxLag = 0.18;
-      if (lagDist > maxLag) {
-        this.goalX = pos.x + (lagX / lagDist) * maxLag;
-        this.goalZ = pos.z + (lagZ / lagDist) * maxLag;
+      if (directVelActive) {
+        // Keep proportional goal synced to physical body so switching to AUTON has zero jump
+        this.goalX = pos.x;
+        this.goalZ = pos.z;
+        this.goalYaw = yawRad;
+      } else {
+        // Anti-windup: generous 0.45 m cap allows full 4.8-5.5 m/s without throttling while
+        // preventing sticky windup when blocked by a wall or stage pillar
+        const lagX = this.goalX - pos.x;
+        const lagZ = this.goalZ - pos.z;
+        const lagDist = Math.hypot(lagX, lagZ);
+        const maxLag = 0.45;
+        if (lagDist > maxLag) {
+          this.goalX = pos.x + (lagX / lagDist) * maxLag;
+          this.goalZ = pos.z + (lagZ / lagDist) * maxLag;
+        }
       }
 
       return { x: pos.x, y: 0, z: pos.z, yawRad, speedMps: actualSpeed };

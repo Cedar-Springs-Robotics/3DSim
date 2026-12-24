@@ -376,6 +376,7 @@ export class SimEngine {
       this.nt4.publishMatchCommand('start-auton');
       this.ntResetGraceSec = 0.25;
       this.ntResetTargetWpi = { x: startPose.x, y: startPose.y };
+      this.teleportLocalAndPhysicsPose(startPose.x, startPose.y, startPose.headingDeg);
       // Optimistically update phase for immediate UI feedback
       this.latestMatchState = {
         ...this.latestMatchState,
@@ -431,6 +432,7 @@ export class SimEngine {
       this.nt4.publishMatchCommand('start-match');
       this.ntResetGraceSec = 0.25;
       this.ntResetTargetWpi = { x: startPose.x, y: startPose.y };
+      this.teleportLocalAndPhysicsPose(startPose.x, startPose.y, startPose.headingDeg);
       this.latestMatchState = {
         ...this.latestMatchState,
         phase: 'AUTON',
@@ -786,10 +788,9 @@ export class SimEngine {
     }
   }
 
-  private resetRobotPoseOnly(wpiX: number, wpiY: number, headingDeg: number): void {
+  private teleportLocalAndPhysicsPose(wpiX: number, wpiY: number, headingDeg: number): void {
     this.localSim.reset(wpiX, wpiY, headingDeg);
     this.latestTelemetry = this.localSim.getTelemetry();
-    this.nt4.publishReset(wpiX, wpiY, headingDeg);
 
     const pos = wpiToThree(wpiX, wpiY, 0);
     const yaw = wpiHeadingToThreeYawRad(headingDeg);
@@ -798,6 +799,11 @@ export class SimEngine {
     this.renderedYawRad = yaw;
     this.physics.teleportRobot(pos.x, pos.z, yaw);
     this.applyRobotTransform(pos.x, pos.z, yaw);
+  }
+
+  private resetRobotPoseOnly(wpiX: number, wpiY: number, headingDeg: number): void {
+    this.teleportLocalAndPhysicsPose(wpiX, wpiY, headingDeg);
+    this.nt4.publishReset(wpiX, wpiY, headingDeg);
   }
 
   public resetAll(
@@ -1052,9 +1058,15 @@ export class SimEngine {
       }
     }
 
-    // 4. Convert WPILib pose -> Three.js target pose
+    // 4. Convert WPILib pose & velocity -> Three.js target pose & velocity
     const targetPos = wpiToThree(this.latestTelemetry.x, this.latestTelemetry.y, 0);
     const targetYawRad = wpiHeadingToThreeYawRad(this.latestTelemetry.headingDeg);
+    const targetVxThree = this.latestTelemetry.vx;
+    const targetVzThree = -this.latestTelemetry.vy;
+    const targetOmegaRad = (this.latestTelemetry.omegaDegPerSec * Math.PI) / 180;
+    // Use direct velocity in Physics mode everywhere except live NT4 Auton exact-waypoint tracking
+    const isLiveAuton = isLive && !isCustomAuton && this.latestMatchState.phase === 'AUTON';
+    const useDirectVelocity = !isLiveAuton;
 
     // 4b. Pre-sync kinematic defender targets to `elapsedSec + dtSec` to eliminate 1-frame collider lag!
     const preTrainingState = this.training.getState();
@@ -1064,7 +1076,16 @@ export class SimEngine {
     }
 
     // 5. Step Rapier3D physics world & apply Visual-Only vs Physics-Interaction robot placement
-    const physPose = this.physics.step(dtSec, targetPos.x, targetPos.z, targetYawRad);
+    const physPose = this.physics.step(
+      dtSec,
+      targetPos.x,
+      targetPos.z,
+      targetYawRad,
+      targetVxThree,
+      targetVzThree,
+      targetOmegaRad,
+      useDirectVelocity,
+    );
     const telemetrySpeedMps = Math.hypot(this.latestTelemetry.vx, this.latestTelemetry.vy);
 
     if (this.mode === 'physics') {
@@ -1105,6 +1126,18 @@ export class SimEngine {
       this.mode === 'physics'
         ? threeYawRadToWpiHeadingDeg(this.renderedYawRad)
         : this.latestTelemetry.headingDeg;
+
+    // In LOCAL SIM / Custom Auton + Physics mode, keep LocalSwerveSim & telemetry synced to
+    // the real Rapier3D pose every frame so bumping obstacles never builds invisible-wall clamp!
+    if (this.mode === 'physics' && (!isLive || isCustomAuton)) {
+      this.localSim.syncPose(activeWpiPose.x, activeWpiPose.y, activeHeadingDeg);
+      this.latestTelemetry = {
+        ...this.latestTelemetry,
+        x: activeWpiPose.x,
+        y: activeWpiPose.y,
+        headingDeg: activeHeadingDeg,
+      };
+    }
 
     // 6b. Animate 3D parabolic Note shot arcs, Speaker/Amp hit flashes & Aim Sightline Range Rings
     this.scoringVisuals.update(dtSec, {
