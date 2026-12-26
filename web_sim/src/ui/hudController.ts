@@ -527,6 +527,11 @@ export class HudController {
         getCalibration: () => this.engine.input.getGamepadCalibration(),
         setCalibration: (partial) => this.engine.input.setGamepadCalibration(partial),
         resetCalibration: () => this.engine.input.resetGamepadCalibration(),
+        getLiveDriveDiag: () => {
+          const cmd = this.engine.input.sampleDriveCommand();
+          const snap = this.engine.getSnapshot();
+          return `mode=${cmd.driveMode} · vx=${cmd.vx.toFixed(2)} vy=${cmd.vy.toFixed(2)} ω=${cmd.omega.toFixed(2)} · sess=${snap.sessionMode} · drill=${snap.training.status}`;
+        },
         onOpenChange: (open) => {
           if (open) this.engine.input.clearPressedKeys();
         },

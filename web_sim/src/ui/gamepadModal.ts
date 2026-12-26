@@ -6,6 +6,7 @@ export interface GamepadModalCallbacks {
   getCalibration: () => GamepadCalibration;
   setCalibration: (partial: Partial<GamepadCalibration>) => GamepadCalibration;
   resetCalibration: () => GamepadCalibration;
+  getLiveDriveDiag?: () => string;
   onOpenChange?: (open: boolean) => void;
 }
 
@@ -27,6 +28,7 @@ export class GamepadCalibrationModal {
   private ltBarEl: HTMLElement;
   private rtBarEl: HTMLElement;
   private buttonsReadoutEl: HTMLElement;
+  private driveDiagEl: HTMLElement | null;
 
   private deadbandSliderEl: HTMLInputElement;
   private deadbandValEl: HTMLElement;
@@ -58,6 +60,7 @@ export class GamepadCalibrationModal {
     this.ltBarEl = backdropEl.querySelector('#gp-lt-bar')!;
     this.rtBarEl = backdropEl.querySelector('#gp-rt-bar')!;
     this.buttonsReadoutEl = backdropEl.querySelector('#gp-buttons-readout')!;
+    this.driveDiagEl = backdropEl.querySelector('#gp-drive-diag');
 
     this.deadbandSliderEl = backdropEl.querySelector('#gp-deadband') as HTMLInputElement;
     this.deadbandValEl = backdropEl.querySelector('#gp-deadband-val')!;
@@ -159,6 +162,9 @@ export class GamepadCalibrationModal {
       this.ltBarEl.style.width = '0%';
       this.rtBarEl.style.width = '0%';
       this.buttonsReadoutEl.textContent = 'No buttons pressed';
+      if (this.driveDiagEl) {
+        this.driveDiagEl.textContent = 'Drive output: idle';
+      }
       return;
     }
 
@@ -185,11 +191,20 @@ export class GamepadCalibrationModal {
     this.rtBarEl.style.width = `${Math.round(rt * 100)}%`;
 
     const pressedIndices: string[] = [];
-    activePad.buttons.forEach((btn, idx) => {
-      if (btn.pressed) pressedIndices.push(`B${idx}`);
-    });
+    for (let idx = 0; idx < activePad.buttons.length; idx++) {
+      const btn = activePad.buttons[idx];
+      if (btn && (btn.pressed || btn.value > 0.5)) pressedIndices.push(`B${idx}`);
+    }
     this.buttonsReadoutEl.textContent =
       pressedIndices.length > 0 ? `Pressed: ${pressedIndices.join(', ')}` : 'No buttons pressed';
+    if (this.driveDiagEl) {
+      const diag = this.callbacks.getLiveDriveDiag?.() ?? '';
+      const rawAxes = Array.from(activePad.axes ?? [])
+        .slice(0, 6)
+        .map((v, i) => `A${i}:${Number(v).toFixed(2)}`)
+        .join(' ');
+      this.driveDiagEl.textContent = `${diag}${diag ? ' · ' : ''}map=${activePad.mapping || 'raw'} · ${rawAxes}`;
+    }
   }
 
   private setStickSvg(dot: SVGCircleElement, x: number, y: number): void {

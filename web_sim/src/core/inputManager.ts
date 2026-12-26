@@ -563,6 +563,28 @@ export class InputManager {
     this.pressedKeys.delete(e.code);
   }
 
+  private readConnectedGamepads(): Gamepad[] {
+    if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
+      return [];
+    }
+    try {
+      const raw = navigator.getGamepads();
+      if (!raw) return [];
+      const pads: Gamepad[] = [];
+      for (let i = 0; i < raw.length; i++) {
+        const pad = raw[i];
+        if (pad && pad.connected) {
+          pads.push(pad);
+        }
+      }
+      // Prefer real controllers that expose stick axes over phantom/virtual HID slots
+      pads.sort((a, b) => (b.axes?.length ?? 0) - (a.axes?.length ?? 0));
+      return pads;
+    } catch {
+      return [];
+    }
+  }
+
   public sampleDriveCommand(): DriveCommand {
     const profileCfg = SPEED_PROFILES[this.speedProfile];
     const maxLin = profileCfg.maxLinearMps;
@@ -617,17 +639,10 @@ export class InputManager {
 
     // Poll active gamepad buttons for hold-to-slow precision AND rising-edge bound action triggers
     let gamepadPrecision = false;
-    let activePad: Gamepad | null = null;
-    if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
-      for (const pad of navigator.getGamepads()) {
-        if (pad && pad.connected) {
-          activePad = pad;
-          break;
-        }
-      }
-    }
+    const connectedPads = this.readConnectedGamepads();
+    const activePad: Gamepad | null = connectedPads[0] ?? null;
 
-    if (activePad && Array.isArray(activePad.buttons)) {
+    if (activePad && activePad.buttons && activePad.buttons.length > 0) {
       const modalState = this.callbacks.getModalState?.() ?? 'none';
       const slowBtn = this.controlBindings.precisionSlow.gamepadButton;
       const nextPressed: boolean[] = [];
@@ -646,7 +661,11 @@ export class InputManager {
           for (const actionId of BINDABLE_ACTION_IDS) {
             if (actionId === 'precisionSlow') continue;
             if (this.controlBindings[actionId].gamepadButton === i) {
-              this.dispatchAction(actionId);
+              try {
+                this.dispatchAction(actionId);
+              } catch (err) {
+                console.warn('[sim3d] Gamepad action dispatch error:', err);
+              }
               break;
             }
           }
@@ -695,16 +714,13 @@ export class InputManager {
       leftTrack *= precision;
       rightTrack *= precision;
 
-      if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
-        for (const pad of navigator.getGamepads()) {
-          if (!pad || !pad.connected) continue;
-          const gL = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
-          const gR = applyDeadband(-(pad.axes[3] ?? 0) * invY, cal.deadband, cal.expo);
-          if (Math.abs(gL) > 0 || Math.abs(gR) > 0) {
-            leftTrack = gL * precision;
-            rightTrack = gR * precision;
-            break;
-          }
+      for (const pad of connectedPads) {
+        const gL = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
+        const gR = applyDeadband(-(pad.axes[3] ?? 0) * invY, cal.deadband, cal.expo);
+        if (Math.abs(gL) > 0 || Math.abs(gR) > 0) {
+          leftTrack = gL * precision;
+          rightTrack = gR * precision;
+          break;
         }
       }
 
@@ -751,18 +767,15 @@ export class InputManager {
       throttle *= precision;
       turn *= precision;
 
-      if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
-        for (const pad of navigator.getGamepads()) {
-          if (!pad || !pad.connected) continue;
-          const gThrottle = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
-          const rawTurnAxis =
-            Math.abs(pad.axes[2] ?? 0) > 0.05 ? (pad.axes[2] ?? 0) : (pad.axes[0] ?? 0);
-          const gTurn = applyDeadband(-rawTurnAxis * invRot, cal.deadband, cal.expo);
-          if (Math.abs(gThrottle) > 0 || Math.abs(gTurn) > 0) {
-            throttle = gThrottle * precision;
-            turn = gTurn * precision;
-            break;
-          }
+      for (const pad of connectedPads) {
+        const gThrottle = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
+        const rawTurnAxis =
+          Math.abs(pad.axes[2] ?? 0) > 0.05 ? (pad.axes[2] ?? 0) : (pad.axes[0] ?? 0);
+        const gTurn = applyDeadband(-rawTurnAxis * invRot, cal.deadband, cal.expo);
+        if (Math.abs(gThrottle) > 0 || Math.abs(gTurn) > 0) {
+          throttle = gThrottle * precision;
+          turn = gTurn * precision;
+          break;
         }
       }
 
@@ -808,24 +821,20 @@ export class InputManager {
     let vy = strafe * maxLin * precision;
     let omega = rot * maxAng * precision;
 
-    if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
-      const pads = navigator.getGamepads();
-      for (const pad of pads) {
-        if (!pad || !pad.connected) continue;
-        let gFwd = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
-        let gStrafe = applyDeadband(-(pad.axes[0] ?? 0) * invX, cal.deadband, cal.expo);
-        const gMag = Math.hypot(gFwd, gStrafe);
-        if (gMag > 1) {
-          gFwd /= gMag;
-          gStrafe /= gMag;
-        }
-        const gRot = applyDeadband(-(pad.axes[2] ?? 0) * invRot, cal.deadband, cal.expo);
-        if (Math.abs(gFwd) > 0 || Math.abs(gStrafe) > 0 || Math.abs(gRot) > 0) {
-          vx = gFwd * maxLin * precision;
-          vy = gStrafe * maxLin * precision;
-          omega = gRot * maxAng * precision;
-          break;
-        }
+    for (const pad of connectedPads) {
+      let gFwd = applyDeadband(-(pad.axes[1] ?? 0) * invY, cal.deadband, cal.expo);
+      let gStrafe = applyDeadband(-(pad.axes[0] ?? 0) * invX, cal.deadband, cal.expo);
+      const gMag = Math.hypot(gFwd, gStrafe);
+      if (gMag > 1) {
+        gFwd /= gMag;
+        gStrafe /= gMag;
+      }
+      const gRot = applyDeadband(-(pad.axes[2] ?? 0) * invRot, cal.deadband, cal.expo);
+      if (Math.abs(gFwd) > 0 || Math.abs(gStrafe) > 0 || Math.abs(gRot) > 0) {
+        vx = gFwd * maxLin * precision;
+        vy = gStrafe * maxLin * precision;
+        omega = gRot * maxAng * precision;
+        break;
       }
     }
 
