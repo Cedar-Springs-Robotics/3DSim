@@ -325,6 +325,12 @@ export class SimEngine {
       },
       onPreferencesChanged: () => this.callbacks.onPreferencesChanged?.(),
       onControlBindingsChanged: (bindings) => this.callbacks.onControlBindingsChanged?.(bindings),
+      onGamepadConnectionChange: (connected, padId) => {
+        const shortName = padId.replace(/\s*\(.*?\)\s*/g, ' ').trim().slice(0, 28) || 'Controller';
+        this.callbacks.onScoreToast?.(
+          connected ? `CONTROLLER CONNECTED: ${shortName}` : `CONTROLLER DISCONNECTED`,
+        );
+      },
       onEscape: () => this.callbacks.onEscape?.(),
       getModalState: () => this.callbacks.getModalState?.() ?? 'none',
     });

@@ -61,6 +61,7 @@ export interface InputCallbacks {
   onSmartAction?: () => void;
   onPreferencesChanged?: () => void;
   onControlBindingsChanged?: (bindings: ControlBindings) => void;
+  onGamepadConnectionChange?: (connected: boolean, padId: string) => void;
   getModalState?: () => ModalOverlayState;
 }
 
@@ -134,6 +135,8 @@ export class InputManager {
   private boundKeyUp: (e: KeyboardEvent) => void;
   private boundBlur: () => void;
   private boundVisibilityChange: () => void;
+  private boundGamepadConnected: (e: GamepadEvent) => void;
+  private boundGamepadDisconnected: (e: GamepadEvent) => void;
 
   constructor(callbacks: InputCallbacks) {
     this.callbacks = callbacks;
@@ -144,6 +147,14 @@ export class InputManager {
       if (typeof document !== 'undefined' && document.hidden) {
         this.pressedKeys.clear();
       }
+    };
+    this.boundGamepadConnected = (e: GamepadEvent) => {
+      this.prevGamepadButtons = [];
+      this.callbacks.onGamepadConnectionChange?.(true, e.gamepad?.id || 'Controller');
+    };
+    this.boundGamepadDisconnected = (e: GamepadEvent) => {
+      this.prevGamepadButtons = [];
+      this.callbacks.onGamepadConnectionChange?.(false, e.gamepad?.id || 'Controller');
     };
     this.loadGamepadCalibration();
     this.loadControlBindings();
@@ -324,6 +335,8 @@ export class InputManager {
     window.addEventListener('keydown', this.boundKeyDown);
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
+    window.addEventListener('gamepadconnected', this.boundGamepadConnected);
+    window.addEventListener('gamepaddisconnected', this.boundGamepadDisconnected);
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.boundVisibilityChange);
     }
@@ -333,6 +346,8 @@ export class InputManager {
     window.removeEventListener('keydown', this.boundKeyDown);
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
+    window.removeEventListener('gamepadconnected', this.boundGamepadConnected);
+    window.removeEventListener('gamepaddisconnected', this.boundGamepadDisconnected);
     if (typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.boundVisibilityChange);
     }
