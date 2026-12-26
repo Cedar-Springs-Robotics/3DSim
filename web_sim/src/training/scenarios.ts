@@ -363,7 +363,7 @@ export const TRAINING_SCENARIOS: ReadonlyArray<ScenarioDefinition> = [
     skillTag: 'Real Competition POV',
     description:
       'Drive from the far Red Station 1 perspective across midfield cones through 4 gates and finish with a precision dock.',
-    coachingTip: 'Driving from far Red Station 1! Press R anytime for Robot-Mounted POV behind trusses.',
+    coachingTip: 'Driving from locked far Red Station 1 POV — watch the trusses and line up each gate!',
     startPose: { wpiX: 2.2, wpiY: 1.8, headingDeg: 0 },
     recommendedCamera: 'red-left',
     recommendedMode: 'physics',

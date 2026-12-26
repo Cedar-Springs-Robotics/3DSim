@@ -691,12 +691,21 @@ export class SimEngine {
     this.cameraRig.resize(width, height);
   }
 
+  public isCameraLocked(): boolean {
+    return this.training.getActiveId() !== 'free';
+  }
+
   public setCamera(id: CameraId): void {
+    if (this.isCameraLocked() && id !== this.cameraRig.getActiveCamera()) {
+      this.callbacks.onScoreToast?.('CAMERA LOCKED TO DRIVER STATION DURING DRILL');
+      return;
+    }
     this.cameraRig.setCamera(id);
     this.pushHudNow();
   }
 
   public focusRobot(offsetX?: number, offsetY?: number, offsetZ?: number): void {
+    if (this.isCameraLocked()) return;
     this.cameraRig.focusOnRobot(offsetX, offsetY, offsetZ);
     this.pushHudNow();
   }

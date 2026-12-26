@@ -1178,6 +1178,22 @@ button:disabled {
   box-shadow: 0 0 14px rgba(192, 132, 252, 0.32);
 }
 
+.active-cam-badge.cam-locked {
+  color: #fde68a;
+}
+
+.cam-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
+
+.cam-btn:disabled:hover {
+  background: rgba(15, 23, 42, 0.72);
+  border-color: var(--glass-border);
+  transform: none;
+}
+
 /* Training Drill 3-2-1-GO Countdown Overlay */
 .training-countdown-overlay {
   position: fixed;

@@ -2532,10 +2532,20 @@ export class HudController {
     this.speedLinEl.textContent = `${linSpeed.toFixed(2)} m/s`;
     this.speedOmegaEl.textContent = `${snap.telemetry.omegaDegPerSec.toFixed(0)} °/s`;
 
-    // 4. Active Camera badge & button highlight
-    this.activeCamBadgeEl.textContent = CAMERA_PRESETS[snap.camera].label;
+    // 4. Active Camera badge & button highlight (locked to Driver Station POV during Training Drills)
+    const cameraLocked = snap.training.id !== 'free';
+    this.activeCamBadgeEl.textContent = cameraLocked
+      ? `${CAMERA_PRESETS[snap.camera].label} · LOCKED`
+      : CAMERA_PRESETS[snap.camera].label;
+    this.activeCamBadgeEl.classList.toggle('cam-locked', cameraLocked);
     for (const [id, btn] of this.cameraButtons.entries()) {
-      btn.classList.toggle('active', id === snap.camera);
+      const isActiveCam = id === snap.camera;
+      btn.classList.toggle('active', isActiveCam);
+      btn.disabled = cameraLocked && !isActiveCam;
+      btn.title =
+        cameraLocked && !isActiveCam
+          ? 'Camera locked to Driver Station during Training Drill'
+          : CAMERA_PRESETS[id].label;
     }
 
     // 5. Mode toggle pill (compact consistent label so fixed grid buttons never shift)
