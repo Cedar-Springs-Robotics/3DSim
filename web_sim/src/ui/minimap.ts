@@ -233,31 +233,54 @@ export class FieldMiniMap {
       );
     }
 
-    // 6. Live Player Robot Footprint + Heading Arrow + Carried Note dot
-    const robotPose =
-      snap.mode === 'physics'
-        ? {
-            x: snap.renderedPose.wpiX,
-            y: snap.renderedPose.wpiY,
-            headingDeg: snap.renderedPose.headingDeg,
-          }
-        : {
-            x: snap.telemetry.x,
-            y: snap.telemetry.y,
-            headingDeg: snap.telemetry.headingDeg,
-          };
+    // 5b. Remote Multiplayer Robots (3v3 Blue vs Red!)
+    if (snap.remoteRobots.length > 0) {
+      for (const bot of snap.remoteRobots) {
+        const fillBot = bot.alliance === 'blue' ? '#2563eb' : '#dc2626';
+        const strokeBot = bot.alliance === 'blue' ? '#93c5fd' : '#fca5a5';
+        this.drawRobotFootprint(
+          ctx,
+          bot.wpiX,
+          bot.wpiY,
+          bot.headingDeg,
+          fillBot,
+          strokeBot,
+          bot.hasGamePiece,
+        );
+      }
+    }
 
-    const fill = snap.alliance === 'blue' ? '#2563eb' : '#dc2626';
-    const stroke = snap.alliance === 'blue' ? '#93c5fd' : '#fca5a5';
-    this.drawRobotFootprint(
-      ctx,
-      robotPose.x,
-      robotPose.y,
-      robotPose.headingDeg,
-      fill,
-      stroke,
-      snap.match.hasGamePiece,
-    );
+    // 6. Live Player Robot Footprint + Heading Arrow + Carried Note dot
+    const isSpectating =
+      snap.sessionMode === 'multiplayer' &&
+      snap.multiplayer.inRoom &&
+      snap.multiplayer.yourRole === 'spectator';
+    if (!isSpectating) {
+      const robotPose =
+        snap.mode === 'physics'
+          ? {
+              x: snap.renderedPose.wpiX,
+              y: snap.renderedPose.wpiY,
+              headingDeg: snap.renderedPose.headingDeg,
+            }
+          : {
+              x: snap.telemetry.x,
+              y: snap.telemetry.y,
+              headingDeg: snap.telemetry.headingDeg,
+            };
+
+      const fill = snap.alliance === 'blue' ? '#3b82f6' : '#ef4444';
+      const stroke = '#facc15'; // Gold outline distinguishes your own robot in multiplayer!
+      this.drawRobotFootprint(
+        ctx,
+        robotPose.x,
+        robotPose.y,
+        robotPose.headingDeg,
+        fill,
+        snap.remoteRobots.length > 0 ? stroke : snap.alliance === 'blue' ? '#93c5fd' : '#fca5a5',
+        snap.match.hasGamePiece,
+      );
+    }
   }
 
   private drawRobotFootprint(

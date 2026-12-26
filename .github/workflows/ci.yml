@@ -1,0 +1,44 @@
+name: CI — Build & Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  web-sim:
+    name: web_sim (TypeScript + Vitest + Build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web_sim
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: web_sim/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+
+  sim-server:
+    name: sim_server (Auth + Admin + 3v3 Multiplayer)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sim_server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: sim_server/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build

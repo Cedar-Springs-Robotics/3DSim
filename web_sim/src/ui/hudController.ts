@@ -1,9 +1,12 @@
+import type { AuthClient } from '../core/authClient';
 import { CAMERA_PRESETS, DRIVE_MODE_LABELS } from '../core/constants';
 import type { CustomAutonWaypoint } from '../core/customAuton';
 import type { ModalOverlayState } from '../core/inputManager';
+import type { PreferredSide } from '../core/multiplayerClient';
 import { validateNt4Url } from '../core/nt4Client';
 import type {
   AllianceColor,
+  AuthUserSnapshot,
   AutonId,
   CadRotationPreset,
   CadScalePreset,
@@ -13,6 +16,9 @@ import type {
   GhostStateSnapshot,
   MatchPhase,
   MatchStateSnapshot,
+  MultiplayerClientStateSnapshot,
+  MultiplayerRoomSummary,
+  SessionMode,
   SimStateSnapshot,
   SpeedProfile,
 } from '../core/types';
@@ -24,11 +30,22 @@ import {
   type ScenarioId,
 } from '../training/scenarios';
 import type { TrainingStateSnapshot } from '../training/trainingManager';
+import { AdminModal } from './adminModal';
+import { AuthModal } from './authModal';
 import { AutonBuilderModal } from './autonBuilder';
 import { isKeyboardFocused, trapFocusInContainer } from './focusTrap';
 import { GamepadCalibrationModal } from './gamepadModal';
 import { FieldMiniMap } from './minimap';
+import { MultiplayerModal } from './multiplayerModal';
 import { TouchControlsOverlay } from './touchControls';
+
+export interface HudSessionOptions {
+  authClient: AuthClient;
+  isServerEnabled: () => boolean;
+  onServerBaseUrlChange?: (nextUrl: string) => void;
+  onSignedOut?: () => void;
+  onAuthenticated?: (user: AuthUserSnapshot | null) => void;
+}
 
 type TrainingFilter = 'all' | Lowercase<DifficultyTier>;
 
@@ -229,8 +246,37 @@ export class HudController {
   private autonBuilderModal!: AutonBuilderModal;
   private onboardingCardEl!: HTMLElement;
 
-  constructor(engine: SimEngine) {
+  // Session Mode, Account Bar, 3v3 Multiplayer & Admin Console
+  private sessionOptions?: HudSessionOptions;
+  private accountBarEl!: HTMLElement;
+  private accountUserEl!: HTMLElement;
+  private openAdminBtnEl!: HTMLButtonElement;
+  private openAccountBtnEl!: HTMLButtonElement;
+  private signOutBtnEl!: HTMLButtonElement;
+  private sessionModeBtns: HTMLButtonElement[] = [];
+  private ntRowEl!: HTMLElement;
+  private mpHudStripEl!: HTMLElement;
+  private mpHudRoomMetaEl!: HTMLElement;
+  private openMpLobbyBtnEl!: HTMLButtonElement;
+  private mpPillEl!: HTMLElement;
+  private mpPillBlueBotsEl!: HTMLElement;
+  private mpPillBluePtsEl!: HTMLElement;
+  private mpPillRedBotsEl!: HTMLElement;
+  private mpPillRedPtsEl!: HTMLElement;
+  private mpPillPhaseEl!: HTMLElement;
+  private mpPillClockEl!: HTMLElement;
+  private mpPillRoomTagEl!: HTMLElement;
+  private mpPillSeatEl!: HTMLElement;
+  private mpPillNoteEl!: HTMLElement;
+  private mpPillEventEl!: HTMLElement;
+  private mpPillLobbyBtnEl!: HTMLButtonElement;
+  public authModal!: AuthModal;
+  public adminModal!: AdminModal;
+  public multiplayerModal!: MultiplayerModal;
+
+  constructor(engine: SimEngine, sessionOptions?: HudSessionOptions) {
     this.engine = engine;
+    this.sessionOptions = sessionOptions;
     this.bindElements();
     this.wireEvents();
   }
@@ -436,6 +482,86 @@ export class HudController {
     this.onboardingCardEl = document.getElementById('onboarding-card')!;
     this.initOnboardingVisibility();
 
+    // Session Mode, Account Bar & 3v3 Multiplayer HUD elements
+    this.accountBarEl = document.getElementById('hud-account-bar')!;
+    this.accountUserEl = document.getElementById('hud-account-user')!;
+    this.openAdminBtnEl = document.getElementById('btn-open-admin') as HTMLButtonElement;
+    this.openAccountBtnEl = document.getElementById('btn-open-account') as HTMLButtonElement;
+    this.signOutBtnEl = document.getElementById('btn-sign-out') as HTMLButtonElement;
+    this.sessionModeBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-hud-session-mode]'),
+    );
+    this.ntRowEl = document.getElementById('hud-nt-row')!;
+    this.mpHudStripEl = document.getElementById('hud-mp-strip')!;
+    this.mpHudRoomMetaEl = document.getElementById('hud-mp-room-meta')!;
+    this.openMpLobbyBtnEl = document.getElementById('btn-open-mp-lobby') as HTMLButtonElement;
+
+    this.mpPillEl = document.getElementById('mp-scoreboard-pill')!;
+    this.mpPillBlueBotsEl = document.getElementById('mp-pill-blue-bots')!;
+    this.mpPillBluePtsEl = document.getElementById('mp-pill-blue-pts')!;
+    this.mpPillRedBotsEl = document.getElementById('mp-pill-red-bots')!;
+    this.mpPillRedPtsEl = document.getElementById('mp-pill-red-pts')!;
+    this.mpPillPhaseEl = document.getElementById('mp-pill-phase')!;
+    this.mpPillClockEl = document.getElementById('mp-pill-clock')!;
+    this.mpPillRoomTagEl = document.getElementById('mp-pill-room-tag')!;
+    this.mpPillSeatEl = document.getElementById('mp-pill-seat')!;
+    this.mpPillNoteEl = document.getElementById('mp-pill-note')!;
+    this.mpPillEventEl = document.getElementById('mp-pill-event')!;
+    this.mpPillLobbyBtnEl = document.getElementById('btn-mp-pill-lobby') as HTMLButtonElement;
+
+    if (this.sessionOptions) {
+      const authClient = this.sessionOptions.authClient;
+      this.authModal = new AuthModal(authClient, {
+        onAuthenticated: (user) => {
+          this.renderAccountBar(user);
+          this.sessionOptions?.onAuthenticated?.(user);
+        },
+      });
+      this.adminModal = new AdminModal(authClient, {
+        onConfirmAction: (title, message, onAccept) => {
+          this.openConfirmDialog(title, message, 'Confirm', onAccept);
+        },
+        onToast: (msg) => this.showScoreToast(msg),
+      });
+      this.multiplayerModal = new MultiplayerModal({
+        getSessionMode: () => this.engine.getSessionMode(),
+        getMultiplayerState: () => this.engine.multiplayer.getClientState(),
+        getServerHttpBaseUrl: () => authClient.getBaseUrl(),
+        isServerEnabled: () => this.sessionOptions?.isServerEnabled() ?? false,
+        isAuthEnabled: () => authClient.isAuthEnabled(),
+        onSelectSessionMode: (mode) => {
+          this.engine.setSessionMode(mode);
+          if (mode === 'multiplayer' && this.sessionOptions?.isServerEnabled() && !this.engine.multiplayer.isConnected()) {
+            void this.connectMultiplayerNow();
+          }
+        },
+        onConnectServer: async (customBaseUrl, guestName) => {
+          if (customBaseUrl !== undefined && customBaseUrl !== authClient.getBaseUrl()) {
+            authClient.setBaseUrl(customBaseUrl);
+            this.sessionOptions?.onServerBaseUrlChange?.(customBaseUrl);
+            const status = await authClient.fetchStatus();
+            if (status.authEnabled && !status.user) {
+              this.multiplayerModal.close();
+              if (status.needsSetup) this.authModal.openSetup();
+              else this.authModal.openLogin();
+              return;
+            }
+            this.renderAccountBar(status.user);
+          }
+          await this.connectMultiplayerNow(guestName);
+        },
+        onRefreshRooms: () => this.engine.multiplayer.requestRoomList(),
+        onCreateRoom: (name, side: PreferredSide) => this.engine.createMultiplayerRoom(name, side),
+        onJoinRoom: (code, side: PreferredSide) => this.engine.joinMultiplayerRoom(code, side),
+        onSwitchSide: (side) => this.engine.switchMultiplayerSide(side),
+        onLeaveRoom: () => this.engine.leaveMultiplayerRoom(),
+        onStartMatch: () => this.engine.startMatch(),
+        onStartTeleop: () => this.engine.startTeleop(),
+        onResetMatch: () => this.engine.resetMatch(),
+        onToast: (msg) => this.showScoreToast(msg),
+      });
+    }
+
     // On mobile viewports (<= 768px), start with telemetry collapsed so the 3D field stays visible
     if (this.isCompactViewport()) {
       this.setTelemetryCollapsed(true);
@@ -515,12 +641,95 @@ export class HudController {
     this.autonBuilderModal.setWaypoints(waypoints, preload);
   }
 
+  public async connectMultiplayerNow(guestName?: string): Promise<void> {
+    if (!this.sessionOptions) return;
+    const authClient = this.sessionOptions.authClient;
+    await this.engine.connectMultiplayer(authClient.getBaseUrl(), authClient.getToken(), guestName);
+    this.multiplayerModal?.render();
+  }
+
+  public renderAccountBar(user: AuthUserSnapshot | null): void {
+    if (!user) {
+      this.accountBarEl.classList.add('hidden');
+      return;
+    }
+    this.accountBarEl.classList.remove('hidden');
+    this.accountUserEl.textContent = `${user.displayName} (@${user.username})`;
+    this.openAdminBtnEl.classList.toggle('hidden', user.role !== 'admin');
+  }
+
+  public openMultiplayerModal(prefillCode?: string): void {
+    if (!this.multiplayerModal) return;
+    this.engine.input.clearPressedKeys();
+    this.multiplayerModal.open(prefillCode);
+    if (
+      this.sessionOptions?.isServerEnabled() &&
+      !this.engine.multiplayer.isConnected()
+    ) {
+      void this.connectMultiplayerNow().catch((err) => {
+        this.multiplayerModal.setError(
+          err instanceof Error ? err.message : 'Could not connect to multiplayer server.',
+        );
+      });
+    } else if (this.engine.multiplayer.isConnected()) {
+      this.engine.multiplayer.requestRoomList();
+    }
+  }
+
+  public toggleMultiplayerModal(): void {
+    if (!this.multiplayerModal) return;
+    if (this.multiplayerModal.isOpen()) {
+      this.multiplayerModal.close();
+    } else {
+      this.openMultiplayerModal();
+    }
+  }
+
+  public openAdminConsole(tab: 'users' | 'rooms' | 'account' = 'users'): void {
+    if (!this.adminModal) return;
+    this.engine.input.clearPressedKeys();
+    this.adminModal.open(tab);
+  }
+
+  public onMultiplayerStateChange(state: MultiplayerClientStateSnapshot): void {
+    this.multiplayerModal?.render();
+    if (state.inRoom) {
+      this.mpHudRoomMetaEl.textContent = `Room ${state.roomCode} · ${state.blueCount}B vs ${state.redCount}R`;
+    } else if (state.connected) {
+      this.mpHudRoomMetaEl.textContent = 'Lobby connected — Join or Create Room';
+    } else {
+      this.mpHudRoomMetaEl.textContent = 'Not connected to a room';
+    }
+  }
+
+  public onMultiplayerRoomList(rooms: MultiplayerRoomSummary[]): void {
+    this.multiplayerModal?.setRooms(rooms);
+  }
+
+  public onMultiplayerError(message: string): void {
+    this.multiplayerModal?.setError(message);
+  }
+
+  public handleAuthRevoked(reason: string): void {
+    if (!this.sessionOptions) return;
+    this.sessionOptions.authClient.clearLocalSession();
+    this.renderAccountBar(null);
+    this.adminModal?.close();
+    this.multiplayerModal?.close();
+    this.engine.input.clearAllOverrides();
+    this.engine.input.clearPressedKeys();
+    this.authModal?.openLogin('', reason);
+  }
+
   public dispose(): void {
     document.body.classList.remove('onboarding-open');
     this.listenerAbort.abort();
     this.touchControls.dispose();
     this.gamepadModal.dispose();
     this.autonBuilderModal.dispose();
+    this.authModal?.dispose();
+    this.adminModal?.dispose();
+    this.multiplayerModal?.dispose();
     if (this.ntConnectTimer !== null) {
       clearTimeout(this.ntConnectTimer);
       this.ntConnectTimer = null;
@@ -532,7 +741,10 @@ export class HudController {
   }
 
   public getModalState(): ModalOverlayState {
+    if (this.authModal?.isOpen()) return 'auth';
     if (this.pendingConfirmAction !== null) return 'confirm';
+    if (this.adminModal?.isOpen()) return 'admin';
+    if (this.multiplayerModal?.isOpen()) return 'multiplayer';
     if (this.matchCompleteOpen) return 'match-complete';
     if (this.gamepadModal?.isOpen()) return 'gamepad';
     if (this.autonBuilderModal?.isOpen()) return 'auton';
@@ -574,15 +786,32 @@ export class HudController {
     this.restoreFocusOnMatchCompleteClose = isKeyboardFocused(activeEl);
     this.engine.input.clearPressedKeys();
 
-    this.matchCompleteAllianceEl.textContent =
-      alliance === 'red' ? 'RED ALLIANCE' : 'BLUE ALLIANCE';
-    this.matchCompleteAllianceEl.className = `match-alliance-badge ${alliance}`;
-    this.matchCompleteTotalEl.textContent = String(Math.round(match.totalScore));
-    this.matchCompleteAutoEl.textContent = String(Math.round(match.autoScore));
-    this.matchCompleteTeleopEl.textContent = String(Math.round(match.teleopScore));
-    this.matchCompleteSpeakersEl.textContent = String(Math.round(match.speakerCount));
-    this.matchCompleteAmpsEl.textContent = String(Math.round(match.ampCount));
-    this.matchCompleteLeaveEl.textContent = match.leaveBonus ? '+2 pts' : '0 pts';
+    const mp = this.engine.multiplayer.getClientState();
+    if (this.engine.isInMultiplayerRoom() && mp.match) {
+      const b = mp.match.blue.total;
+      const r = mp.match.red.total;
+      const winnerLabel = b > r ? 'BLUE ALLIANCE WINS!' : r > b ? 'RED ALLIANCE WINS!' : 'TIE MATCH!';
+      const badgeClass = b > r ? 'blue' : r > b ? 'red' : alliance;
+      this.matchCompleteAllianceEl.textContent = winnerLabel;
+      this.matchCompleteAllianceEl.className = `match-alliance-badge ${badgeClass}`;
+      this.matchCompleteTotalEl.textContent = `${b} – ${r}`;
+      const mySide = alliance === 'red' ? mp.match.red : mp.match.blue;
+      this.matchCompleteAutoEl.textContent = `${mp.match.blue.auto} – ${mp.match.red.auto}`;
+      this.matchCompleteTeleopEl.textContent = `${mp.match.blue.teleop} – ${mp.match.red.teleop}`;
+      this.matchCompleteSpeakersEl.textContent = String(mySide.speakerCount);
+      this.matchCompleteAmpsEl.textContent = String(mySide.ampCount);
+      this.matchCompleteLeaveEl.textContent = `${mySide.leaveCount * 2} pts`;
+    } else {
+      this.matchCompleteAllianceEl.textContent =
+        alliance === 'red' ? 'RED ALLIANCE' : 'BLUE ALLIANCE';
+      this.matchCompleteAllianceEl.className = `match-alliance-badge ${alliance}`;
+      this.matchCompleteTotalEl.textContent = String(Math.round(match.totalScore));
+      this.matchCompleteAutoEl.textContent = String(Math.round(match.autoScore));
+      this.matchCompleteTeleopEl.textContent = String(Math.round(match.teleopScore));
+      this.matchCompleteSpeakersEl.textContent = String(Math.round(match.speakerCount));
+      this.matchCompleteAmpsEl.textContent = String(Math.round(match.ampCount));
+      this.matchCompleteLeaveEl.textContent = match.leaveBonus ? '+2 pts' : '0 pts';
+    }
 
     this.matchCompleteOpen = true;
     this.matchCompleteOverlayEl.classList.remove('hidden');
@@ -1029,6 +1258,45 @@ export class HudController {
       { signal },
     );
 
+    // Session Mode Switcher & Account Bar buttons
+    for (const btn of this.sessionModeBtns) {
+      btn.addEventListener(
+        'click',
+        () => {
+          const mode = btn.dataset.hudSessionMode as SessionMode;
+          if (!mode) return;
+          if (mode === 'multiplayer') {
+            this.engine.setSessionMode('multiplayer');
+            this.openMultiplayerModal();
+          } else {
+            this.engine.setSessionMode(mode);
+          }
+        },
+        { signal },
+      );
+    }
+
+    this.openMpLobbyBtnEl.addEventListener('click', () => this.openMultiplayerModal(), { signal });
+    this.mpPillLobbyBtnEl.addEventListener('click', () => this.openMultiplayerModal(), { signal });
+
+    this.openAdminBtnEl.addEventListener('click', () => this.openAdminConsole('users'), { signal });
+    this.openAccountBtnEl.addEventListener('click', () => this.openAdminConsole('account'), { signal });
+    this.signOutBtnEl.addEventListener(
+      'click',
+      () => {
+        if (!this.sessionOptions) return;
+        const authClient = this.sessionOptions.authClient;
+        void (async () => {
+          this.engine.disconnectMultiplayer();
+          this.engine.setSessionMode('solo');
+          await authClient.logout();
+          this.renderAccountBar(null);
+          this.sessionOptions?.onSignedOut?.();
+        })();
+      },
+      { signal },
+    );
+
     // Match Simulator panel controls (M)
     this.matchPanelBtnEl.addEventListener('click', () => this.toggleMatchPanel(), { signal });
     document.getElementById('btn-match-panel-close')!.addEventListener(
@@ -1346,8 +1614,19 @@ export class HudController {
   }
 
   public handleEscape(): void {
+    if (this.authModal?.isOpen()) {
+      return;
+    }
     if (this.pendingConfirmAction) {
       this.closeConfirmDialog();
+      return;
+    }
+    if (this.adminModal?.isOpen()) {
+      this.adminModal.handleEscape();
+      return;
+    }
+    if (this.multiplayerModal?.isOpen()) {
+      this.multiplayerModal.close();
       return;
     }
     if (this.matchCompleteOpen) {
@@ -1478,9 +1757,11 @@ export class HudController {
     this.matchCarryChipEl.textContent = match.hasGamePiece ? 'CARRYING NOTE' : 'EMPTY';
     this.matchCarryChipEl.className = `carry-chip ${match.hasGamePiece ? 'carrying' : 'empty'}`;
 
-    // 5. Top-Center Match Scoreboard Pill (cooperates with Training Pill: only one shows at a time!)
+    // 5. Top-Center Match Scoreboard Pill (hidden when in 3v3 Multiplayer room or Training drill!)
+    const inMpRoom = this.engine.isInMultiplayerRoom();
     const showMatchPill =
       !trainingActive &&
+      !inMpRoom &&
       (match.phase !== 'STANDBY' ||
         match.totalScore > 0 ||
         match.hasGamePiece ||
@@ -1683,18 +1964,78 @@ export class HudController {
     }
   }
 
+  private renderMultiplayerHud(snap: SimStateSnapshot): void {
+    const mp = snap.multiplayer;
+    const inRoom = snap.sessionMode === 'multiplayer' && mp.inRoom && mp.match !== null;
+    this.mpPillEl.classList.toggle('hidden', !inRoom);
+    if (!inRoom || !mp.match) return;
+
+    this.mpPillBlueBotsEl.textContent = `${mp.blueCount}/${mp.maxPerSide}`;
+    this.mpPillBluePtsEl.textContent = String(Math.round(mp.match.blue.total));
+    this.mpPillRedBotsEl.textContent = `${mp.redCount}/${mp.maxPerSide}`;
+    this.mpPillRedPtsEl.textContent = String(Math.round(mp.match.red.total));
+
+    const phase = mp.match.phase;
+    const isEndgame = phase === 'TELEOP' && mp.match.timeRemaining <= 20 && mp.match.timeRemaining > 0;
+    const phaseClass = isEndgame ? 'endgame' : phase.toLowerCase();
+    this.mpPillPhaseEl.textContent = isEndgame ? 'ENDGAME' : phase === 'FINISHED' ? 'FINAL' : phase;
+    this.mpPillPhaseEl.className = `phase-badge ${phaseClass}`;
+    this.mpPillClockEl.textContent = `${mp.match.timeRemaining.toFixed(1)}s`;
+    this.mpPillRoomTagEl.textContent = `ROOM ${mp.roomCode}`;
+
+    const seatLabel =
+      mp.yourRole === 'blue'
+        ? `B${mp.yourSlot ?? 1}`
+        : mp.yourRole === 'red'
+          ? `R${mp.yourSlot ?? 1}`
+          : 'SPEC';
+    this.mpPillSeatEl.textContent = seatLabel;
+    this.mpPillSeatEl.className = `mp-pill-seat-chip ${mp.yourRole ?? 'spectator'}`;
+    this.mpPillNoteEl.classList.toggle('hidden', !snap.match.hasGamePiece);
+    this.mpPillEventEl.textContent = mp.match.lastEvent || 'Press L for Room Roster & Match Controls';
+  }
+
   public render(snap: SimStateSnapshot): void {
+    // 0. Session Mode buttons & contextual NT4 / Multiplayer controls
+    for (const btn of this.sessionModeBtns) {
+      btn.classList.toggle('active', btn.dataset.hudSessionMode === snap.sessionMode);
+    }
+    this.ntRowEl.classList.toggle('hidden', snap.sessionMode !== 'nt4');
+    this.mpHudStripEl.classList.toggle('hidden', snap.sessionMode !== 'multiplayer');
+
     // 1. Connection badge (full + compact mobile header pill)
     const isLive = snap.connection.source === 'NT4 LIVE';
-    this.statusBadgeEl.textContent = isLive
-      ? `NT4 LIVE · ${snap.connection.telemetryHz} Hz`
-      : 'LOCAL SIM';
-    this.statusBadgeEl.className = `conn-badge ${isLive ? 'live' : 'local'}`;
-    this.statusBadgeCompactEl.textContent = isLive ? 'NT4' : 'LOCAL';
-    this.statusBadgeCompactEl.className = `conn-badge compact-only ${isLive ? 'live' : 'local'}`;
-    this.statusMetaEl.textContent = isLive
-      ? `Heartbeat ${snap.connection.heartbeat.toFixed(1)}s`
-      : 'Fallback kinematics (waiting for NT4)';
+    const isSolo = snap.connection.source === 'SOLO SESSION';
+    const isMp = snap.connection.source === 'MULTIPLAYER';
+
+    if (isSolo) {
+      this.statusBadgeEl.textContent = 'SOLO SESSION';
+      this.statusBadgeEl.className = 'conn-badge solo';
+      this.statusBadgeCompactEl.textContent = 'SOLO';
+      this.statusBadgeCompactEl.className = 'conn-badge compact-only solo';
+      this.statusMetaEl.textContent = 'Private isolated 60 FPS sim';
+    } else if (isMp) {
+      const mp = snap.multiplayer;
+      this.statusBadgeEl.textContent = mp.inRoom ? `ROOM ${mp.roomCode}` : '3v3 MULTIPLAYER';
+      this.statusBadgeEl.className = 'conn-badge multiplayer';
+      this.statusBadgeCompactEl.textContent = mp.inRoom ? `${mp.blueCount}v${mp.redCount}` : 'MP';
+      this.statusBadgeCompactEl.className = 'conn-badge compact-only multiplayer';
+      this.statusMetaEl.textContent = mp.inRoom
+        ? `${mp.blueCount} Blue vs ${mp.redCount} Red (${mp.maxPerSide}/side max)`
+        : mp.connected
+          ? 'Lobby connected — join or create room'
+          : 'Click Lobby (L) to connect';
+    } else {
+      this.statusBadgeEl.textContent = isLive
+        ? `NT4 LIVE · ${snap.connection.telemetryHz} Hz`
+        : 'LOCAL SIM';
+      this.statusBadgeEl.className = `conn-badge ${isLive ? 'live' : 'local'}`;
+      this.statusBadgeCompactEl.textContent = isLive ? 'NT4' : 'LOCAL';
+      this.statusBadgeCompactEl.className = `conn-badge compact-only ${isLive ? 'live' : 'local'}`;
+      this.statusMetaEl.textContent = isLive
+        ? `Heartbeat ${snap.connection.heartbeat.toFixed(1)}s`
+        : 'Fallback kinematics (waiting for NT4)';
+    }
     if (isLive && this.ntErrorIsConnectionFailure) {
       this.setNtError(null);
     }
@@ -1791,6 +2132,9 @@ export class HudController {
 
     // 11. Update Match Scoreboard Pill, Match/Config Panels & Dynamic Controls Legend
     this.renderMatchHud(snap.match, snap.training.id !== 'free', snap.alliance);
+
+    // 11b. Update 3v3 Multiplayer Scoreboard Pill
+    this.renderMultiplayerHud(snap);
 
     // 12. Render 2D Overhead Field Radar Mini-Map
     this.miniMap.render(snap);

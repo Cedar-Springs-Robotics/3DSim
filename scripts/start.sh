@@ -25,6 +25,7 @@ WEB_HOST="${WEB_HOST:-127.0.0.1}"
 WEB_PORT="${WEB_PORT:-5173}"
 WEB_MODE="${WEB_MODE:-dev}" # "dev" or "preview"
 VITE_NT4_URL="${VITE_NT4_URL:-ws://127.0.0.1:${NT4_PORT}/nt/frc-web-sim}"
+VITE_DEFAULT_SESSION_MODE="${VITE_DEFAULT_SESSION_MODE:-nt4}"
 STARTUP_TIMEOUT="${STARTUP_TIMEOUT:-90}"
 
 validate_port() {
@@ -320,6 +321,7 @@ echo "Starting 3D browser visualizer (web_sim, mode=${WEB_MODE}) on http://${WEB
 (
   cd "${REPO_ROOT}/web_sim"
   export VITE_NT4_URL="$VITE_NT4_URL"
+  export VITE_DEFAULT_SESSION_MODE="$VITE_DEFAULT_SESSION_MODE"
   if [ "$WEB_MODE" = "preview" ]; then
     npm run build && exec npx vite preview --host "$WEB_HOST" --port "$WEB_PORT" --strictPort
   else

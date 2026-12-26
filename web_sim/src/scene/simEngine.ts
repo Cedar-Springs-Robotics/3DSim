@@ -21,6 +21,11 @@ import { InputManager, type ModalOverlayState } from '../core/inputManager';
 import type { CustomAutonWaypoint } from '../core/customAuton';
 import { LocalMatchEngine, type ScoringTargetId } from '../core/localMatchEngine';
 import { LocalSwerveSim } from '../core/localSwerveSim';
+import {
+  MultiplayerClient,
+  type MultiplayerShotFx,
+  type PreferredSide,
+} from '../core/multiplayerClient';
 import { Nt4Client } from '../core/nt4Client';
 import type {
   AllianceColor,
@@ -30,7 +35,13 @@ import type {
   DriveMode,
   GhostStateSnapshot,
   MatchStateSnapshot,
+  MultiplayerClientStateSnapshot,
+  MultiplayerRoomSnapshot,
+  MultiplayerRoomSummary,
+  MultiplayerSeatRole,
+  RemoteRobotSnapshot,
   RobotTelemetry,
+  SessionMode,
   SimMode,
   SimStateSnapshot,
   SpeedProfile,
@@ -47,14 +58,36 @@ import { TrainingManager, type TrainingStateSnapshot } from '../training/trainin
 import { TrainingVisuals } from '../training/trainingVisuals';
 
 export interface SimEngineCallbacks {
+  initialSessionMode?: SessionMode;
   onHudUpdate?: (snapshot: SimStateSnapshot) => void;
   onToggleTrainingDrawer?: () => void;
   onToggleMatchPanel?: () => void;
   onToggleBotConfig?: () => void;
+  onToggleMultiplayerModal?: () => void;
   onToggleMiniMap?: () => void;
   onScoreToast?: (message: string) => void;
+  onMultiplayerStateChange?: (state: MultiplayerClientStateSnapshot) => void;
+  onMultiplayerRoomList?: (rooms: MultiplayerRoomSummary[]) => void;
+  onMultiplayerError?: (code: string, message: string) => void;
+  onMultiplayerAuthRevoked?: (reason: string) => void;
   onEscape?: () => void;
   getModalState?: () => ModalOverlayState;
+}
+
+interface RemoteRobotEntry {
+  id: string;
+  rig: RobotVisualRig;
+  alliance: AllianceColor;
+  slot: 1 | 2 | 3;
+  displayName: string;
+  hasGamePiece: boolean;
+  targetThreeX: number;
+  targetThreeZ: number;
+  targetYawRad: number;
+  curThreeX: number;
+  curThreeZ: number;
+  curYawRad: number;
+  modules: RobotTelemetry['modules'];
 }
 
 const NOTE_RESPAWN_SEC = 12.0;
@@ -75,6 +108,7 @@ export class SimEngine {
   public readonly cameraRig: CameraRigController;
   public readonly cadLoader: CadLoaderController;
   public readonly nt4: Nt4Client;
+  public readonly multiplayer: MultiplayerClient;
   public readonly localSim: LocalSwerveSim;
   public readonly localMatch: LocalMatchEngine;
   public readonly physics: PhysicsWorld;
@@ -85,10 +119,15 @@ export class SimEngine {
   public readonly scoringVisuals: ScoringVisuals;
 
   private container: HTMLElement;
+  private sessionMode: SessionMode = 'solo';
   private mode: SimMode = 'physics';
   private alliance: AllianceColor = 'blue';
   private latestTelemetry: RobotTelemetry;
   private latestMatchState: MatchStateSnapshot;
+  private remoteRobots = new Map<string, RemoteRobotEntry>();
+  private lastMpPoseSendMs = 0;
+  private lastMpPieceSyncMs = 0;
+  private mpSpectating = false;
 
   // Rendered robot pose (Three.js world space) & actual achieved speed
   private renderedX = 0;
@@ -127,6 +166,7 @@ export class SimEngine {
   constructor(container: HTMLElement, callbacks: SimEngineCallbacks = {}) {
     this.container = container;
     this.callbacks = callbacks;
+    this.sessionMode = callbacks.initialSessionMode ?? 'solo';
 
     const preserveDrawingBuffer =
       typeof window !== 'undefined' &&
@@ -165,13 +205,65 @@ export class SimEngine {
     this.latestMatchState = this.localMatch.getState();
     this.nt4 = new Nt4Client();
     this.unsubscribeNtStatus = this.nt4.onStatusChange((connected) => {
-      if (connected) {
+      if (connected && this.sessionMode === 'nt4') {
         // Push local simulation preferences to NT4 immediately on reconnect
         this.nt4.publishMode(this.mode);
         this.nt4.publishDriveMode(this.input.getDriveMode());
         this.nt4.publishSpeedProfile(this.input.getSpeedProfile());
         this.nt4.publishAutonSelected(this.localMatch.getState().autonSelected);
       }
+    });
+    this.multiplayer = new MultiplayerClient({
+      onConnectionChange: (connected, reason, closeCode) => {
+        if (!connected) {
+          this.clearRemoteRobots();
+          this.setSpectating(false);
+          this.robot.setNameplate(null);
+          if (reason) {
+            this.callbacks.onScoreToast?.(reason);
+          }
+          if (closeCode === 4001 || closeCode === 4003) {
+            this.callbacks.onMultiplayerAuthRevoked?.(
+              reason || 'Your session has expired. Please sign in again.',
+            );
+          }
+        }
+        this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+        this.pushHudNow();
+      },
+      onRoomList: (rooms) => {
+        this.callbacks.onMultiplayerRoomList?.(rooms);
+      },
+      onRoomState: (snapshot, yourId) => {
+        this.applyMultiplayerRoomSnapshot(snapshot, yourId);
+      },
+      onRoomLeft: (reason) => {
+        this.clearRemoteRobots();
+        this.setSpectating(false);
+        this.robot.setNameplate(null);
+        this.restoreAllConsumedNotes();
+        if (reason) {
+          this.callbacks.onScoreToast?.(reason);
+        }
+        this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+        this.pushHudNow();
+      },
+      onTeleport: (x, y, headingDeg, hasGamePiece) => {
+        this.teleportLocalAndPhysicsPose(x, y, headingDeg);
+        this.latestMatchState = { ...this.latestMatchState, hasGamePiece };
+        this.robot.setCarryingNote(hasGamePiece);
+        this.pushHudNow();
+      },
+      onShotFx: (shot) => {
+        this.handleMultiplayerShotFx(shot);
+      },
+      onToast: (message) => {
+        this.callbacks.onScoreToast?.(message);
+      },
+      onError: (code, message) => {
+        this.callbacks.onMultiplayerError?.(code, message);
+        this.callbacks.onScoreToast?.(message);
+      },
     });
     this.physics = new PhysicsWorld();
     this.training = new TrainingManager();
@@ -200,6 +292,9 @@ export class SimEngine {
       },
       onToggleBotConfig: () => {
         this.callbacks.onToggleBotConfig?.();
+      },
+      onToggleMultiplayerModal: () => {
+        this.callbacks.onToggleMultiplayerModal?.();
       },
       onIntake: () => this.triggerIntake(),
       onShootSpeaker: () => this.triggerShootSpeaker(),
@@ -239,7 +334,9 @@ export class SimEngine {
       yawRad: this.renderedYawRad,
     });
 
-    this.nt4.start();
+    if (this.sessionMode === 'nt4') {
+      this.nt4.start();
+    }
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
   }
@@ -254,6 +351,8 @@ export class SimEngine {
     this.unsubscribeNtStatus?.();
     this.unsubscribeNtStatus = null;
     this.nt4.dispose();
+    this.multiplayer.disconnect();
+    this.clearRemoteRobots();
     this.cadLoader.dispose();
     this.trainingVisuals.dispose();
     this.scoringVisuals.dispose();
@@ -263,6 +362,315 @@ export class SimEngine {
     this.cameraRig.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
+  }
+
+  // ---- Session Mode & 3v3 Multiplayer Orchestration ----
+
+  public getSessionMode(): SessionMode {
+    return this.sessionMode;
+  }
+
+  public isInMultiplayerRoom(): boolean {
+    return this.sessionMode === 'multiplayer' && this.multiplayer.getClientState().inRoom;
+  }
+
+  public setSessionMode(nextMode: SessionMode): void {
+    if (this.sessionMode === nextMode) return;
+    const prev = this.sessionMode;
+    this.sessionMode = nextMode;
+
+    if (prev === 'nt4') {
+      this.nt4.stop();
+    }
+    if (prev === 'multiplayer') {
+      if (this.multiplayer.getClientState().inRoom) {
+        this.multiplayer.leaveRoom();
+      }
+      this.clearRemoteRobots();
+      this.setSpectating(false);
+      this.robot.setNameplate(null);
+      this.restoreAllConsumedNotes();
+      this.localMatch.resetMatch();
+      this.latestMatchState = this.localMatch.getState();
+    }
+
+    if (nextMode === 'nt4') {
+      this.nt4.start();
+    } else if (nextMode === 'multiplayer') {
+      if (this.training.getActiveId() !== 'free') {
+        this.stopScenario();
+      }
+      this.localMatch.resetMatch();
+      this.latestMatchState = this.localMatch.getState();
+    } else {
+      // solo isolated session
+      this.nt4.stop();
+      this.clearRemoteRobots();
+      this.setSpectating(false);
+      this.robot.setNameplate(null);
+    }
+
+    this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+    this.pushHudNow();
+  }
+
+  public async connectMultiplayer(
+    httpBaseUrl: string,
+    token?: string | null,
+    guestName?: string,
+  ): Promise<void> {
+    if (this.sessionMode !== 'multiplayer') {
+      this.setSessionMode('multiplayer');
+    }
+    await this.multiplayer.connect(httpBaseUrl, token, guestName);
+    this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+    this.pushHudNow();
+  }
+
+  public disconnectMultiplayer(): void {
+    this.multiplayer.disconnect();
+    this.clearRemoteRobots();
+    this.setSpectating(false);
+    this.robot.setNameplate(null);
+    this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+    this.pushHudNow();
+  }
+
+  public createMultiplayerRoom(name?: string, preferredSide: PreferredSide = 'blue'): void {
+    if (this.training.getActiveId() !== 'free') {
+      this.stopScenario();
+    }
+    this.multiplayer.createRoom(name, preferredSide);
+  }
+
+  public joinMultiplayerRoom(code: string, preferredSide: PreferredSide = 'auto'): void {
+    if (this.training.getActiveId() !== 'free') {
+      this.stopScenario();
+    }
+    this.multiplayer.joinRoom(code, preferredSide);
+  }
+
+  public switchMultiplayerSide(side: MultiplayerSeatRole): void {
+    this.multiplayer.switchSide(side);
+  }
+
+  public leaveMultiplayerRoom(): void {
+    this.multiplayer.leaveRoom();
+    this.clearRemoteRobots();
+    this.setSpectating(false);
+    this.robot.setNameplate(null);
+    this.restoreAllConsumedNotes();
+    this.localMatch.resetMatch();
+    this.latestMatchState = this.localMatch.getState();
+    this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+    this.pushHudNow();
+  }
+
+  private setSpectating(spectating: boolean): void {
+    if (this.mpSpectating === spectating) return;
+    this.mpSpectating = spectating;
+    this.robot.root.visible = !spectating;
+    if (spectating) {
+      this.physics.setMode('visual');
+      if (this.cameraRig.getActiveCamera() === 'robot') {
+        this.cameraRig.setCamera('overhead');
+      }
+    } else {
+      this.physics.setMode(this.mode, {
+        x: this.renderedX,
+        y: 0,
+        z: this.renderedZ,
+        yawRad: this.renderedYawRad,
+      });
+    }
+  }
+
+  private clearRemoteRobots(): void {
+    for (const entry of this.remoteRobots.values()) {
+      entry.rig.dispose();
+    }
+    this.remoteRobots.clear();
+    this.physics.clearRemoteRobots();
+  }
+
+  private applyMultiplayerRoomSnapshot(snapshot: MultiplayerRoomSnapshot, yourId: string): void {
+    const prevEventSeq = this.latestMatchState.lastEventSeq;
+    const prevPhase = this.latestMatchState.phase;
+    const me = snapshot.players.find((p) => p.id === yourId);
+    if (me) {
+      const isSpec = me.role === 'spectator';
+      this.setSpectating(isSpec);
+      if (me.role === 'blue' || me.role === 'red') {
+        if (this.alliance !== me.role) {
+          this.alliance = me.role;
+          this.localMatch.setAlliance(me.role);
+          this.robot.setAllianceColor(me.role);
+        }
+        const tag = `${me.role === 'blue' ? 'B' : 'R'}${me.slot ?? 1} · ${me.displayName}`;
+        this.robot.setNameplate(tag, me.role);
+      } else {
+        this.robot.setNameplate(null);
+      }
+
+      // Sync our match scoreboard snapshot from authoritative room match
+      const mySideScore = me.role === 'red' ? snapshot.match.red : snapshot.match.blue;
+      this.latestMatchState = {
+        ...this.latestMatchState,
+        phase: snapshot.match.phase,
+        timeRemaining: snapshot.match.timeRemaining,
+        hasGamePiece: me.hasGamePiece,
+        totalScore: mySideScore.total,
+        autoScore: mySideScore.auto,
+        teleopScore: mySideScore.teleop,
+        speakerCount: mySideScore.speakerCount,
+        ampCount: mySideScore.ampCount,
+        leaveBonus: mySideScore.leaveCount > 0,
+        lastEvent: snapshot.match.lastEvent,
+        lastEventSeq: snapshot.match.lastEventSeq,
+      };
+      this.robot.setCarryingNote(me.hasGamePiece);
+    }
+
+    // Reconcile remote seated robots (other players in the room, up to 5 remote bots in 3v3)
+    const activeRemoteIds = new Set<string>();
+    for (const p of snapshot.players) {
+      if (p.id === yourId || p.role === 'spectator' || p.slot === null) continue;
+      activeRemoteIds.add(p.id);
+      const three = wpiToThree(p.x, p.y, 0);
+      const yaw = wpiHeadingToThreeYawRad(p.headingDeg);
+      const label = `${p.role === 'blue' ? 'B' : 'R'}${p.slot} · ${p.displayName}`;
+
+      let entry = this.remoteRobots.get(p.id);
+      if (!entry) {
+        const rig = buildRobot();
+        rig.setAllianceColor(p.role);
+        rig.setNameplate(label, p.role);
+        rig.setCarryingNote(p.hasGamePiece);
+        rig.root.position.set(three.x, 0, three.z);
+        rig.root.rotation.set(0, yaw, 0);
+        this.scene.add(rig.root);
+
+        entry = {
+          id: p.id,
+          rig,
+          alliance: p.role,
+          slot: p.slot,
+          displayName: p.displayName,
+          hasGamePiece: p.hasGamePiece,
+          targetThreeX: three.x,
+          targetThreeZ: three.z,
+          targetYawRad: yaw,
+          curThreeX: three.x,
+          curThreeZ: three.z,
+          curYawRad: yaw,
+          modules: p.modules,
+        };
+        this.remoteRobots.set(p.id, entry);
+      } else {
+        if (entry.alliance !== p.role) {
+          entry.alliance = p.role;
+          entry.rig.setAllianceColor(p.role);
+        }
+        entry.slot = p.slot;
+        entry.displayName = p.displayName;
+        entry.rig.setNameplate(label, p.role);
+        entry.hasGamePiece = p.hasGamePiece;
+        entry.rig.setCarryingNote(p.hasGamePiece);
+        entry.targetThreeX = three.x;
+        entry.targetThreeZ = three.z;
+        entry.targetYawRad = yaw;
+        entry.modules = p.modules;
+      }
+    }
+
+    for (const [id, entry] of this.remoteRobots.entries()) {
+      if (!activeRemoteIds.has(id)) {
+        entry.rig.dispose();
+        this.remoteRobots.delete(id);
+      }
+    }
+
+    // Reconcile server-authoritative field game pieces (consumption, respawn, pushed coords)
+    if (this.physics.isReady()) {
+      const localPose = this.getActiveWpiPose();
+      for (const piece of snapshot.pieces) {
+        const currentlyActive = this.physics.isGamePieceActive(piece.id);
+        if (!piece.active && currentlyActive) {
+          this.physics.hideGamePiece(piece.id);
+          const mesh = this.arena.gamePieceMeshes.get(piece.id);
+          if (mesh) mesh.visible = false;
+        } else if (piece.active && !currentlyActive) {
+          this.physics.restoreGamePiece(piece.id);
+          this.physics.syncGamePiecePose(piece.id, piece.x, piece.y, piece.yawRad);
+        } else if (piece.active) {
+          // Only pull server piece position if our robot isn't actively touching/pushing it
+          const distToMe = Math.hypot(piece.x - localPose.x, piece.y - localPose.y);
+          if (this.mpSpectating || distToMe > 1.1) {
+            this.physics.syncGamePiecePose(piece.id, piece.x, piece.y, piece.yawRad);
+          }
+        }
+      }
+    }
+
+    this.callbacks.onMultiplayerStateChange?.(this.multiplayer.getClientState());
+    if (snapshot.match.lastEventSeq !== prevEventSeq || snapshot.match.phase !== prevPhase) {
+      this.pushHudNow();
+    }
+  }
+
+  private handleMultiplayerShotFx(shot: MultiplayerShotFx): void {
+    const myId = this.multiplayer.getYourId();
+    if (shot.playerId === myId) {
+      this.scoringVisuals.launchShot(this.robot.getNoteLaunchWorldPos(), shot.target);
+      return;
+    }
+    const remote = this.remoteRobots.get(shot.playerId);
+    if (remote) {
+      this.scoringVisuals.launchShot(remote.rig.getNoteLaunchWorldPos(), shot.target);
+      return;
+    }
+    const fallbackPos = wpiToThree(shot.fromX, shot.fromY, 0.38);
+    this.scoringVisuals.launchShot(
+      new THREE.Vector3(fallbackPos.x, fallbackPos.y, fallbackPos.z),
+      shot.target,
+    );
+  }
+
+  private stepRemoteRobotsVisualsAndPhysics(dtSec: number): void {
+    if (this.remoteRobots.size === 0) return;
+    const lerpAlpha = 1 - Math.exp(-dtSec * 16);
+    const physicsUpdates: Array<{ id: string; wpiX: number; wpiY: number; headingDeg: number }> = [];
+
+    for (const entry of this.remoteRobots.values()) {
+      const jump = Math.hypot(
+        entry.targetThreeX - entry.curThreeX,
+        entry.targetThreeZ - entry.curThreeZ,
+      );
+      if (jump > 2.2) {
+        entry.curThreeX = entry.targetThreeX;
+        entry.curThreeZ = entry.targetThreeZ;
+        entry.curYawRad = entry.targetYawRad;
+      } else {
+        entry.curThreeX += (entry.targetThreeX - entry.curThreeX) * lerpAlpha;
+        entry.curThreeZ += (entry.targetThreeZ - entry.curThreeZ) * lerpAlpha;
+        const yawErr = wrapAngleRad(entry.targetYawRad - entry.curYawRad);
+        entry.curYawRad = wrapAngleRad(entry.curYawRad + yawErr * lerpAlpha);
+      }
+
+      entry.rig.root.position.set(entry.curThreeX, 0, entry.curThreeZ);
+      entry.rig.root.rotation.set(0, entry.curYawRad, 0);
+      entry.rig.updateModules(entry.modules, dtSec);
+
+      const wpi = threeToWpi(entry.curThreeX, 0, entry.curThreeZ);
+      physicsUpdates.push({
+        id: entry.id,
+        wpiX: wpi.x,
+        wpiY: wpi.y,
+        headingDeg: threeYawRadToWpiHeadingDeg(entry.curYawRad),
+      });
+    }
+
+    this.physics.syncRemoteRobots(physicsUpdates);
   }
 
   private handleResize(): void {
@@ -300,13 +708,17 @@ export class SimEngine {
       this.latestTelemetry = this.localSim.getTelemetry();
     }
 
-    this.physics.setMode(mode, {
-      x: this.renderedX,
-      y: 0,
-      z: this.renderedZ,
-      yawRad: this.renderedYawRad,
-    });
-    this.nt4.publishMode(mode);
+    if (!this.mpSpectating) {
+      this.physics.setMode(mode, {
+        x: this.renderedX,
+        y: 0,
+        z: this.renderedZ,
+        yawRad: this.renderedYawRad,
+      });
+    }
+    if (this.sessionMode === 'nt4') {
+      this.nt4.publishMode(mode);
+    }
     this.pushHudNow();
   }
 
@@ -315,6 +727,10 @@ export class SimEngine {
   }
 
   public setAlliance(alliance: AllianceColor): void {
+    if (this.isInMultiplayerRoom()) {
+      this.multiplayer.switchSide(alliance);
+      return;
+    }
     this.alliance = alliance;
     this.localMatch.setAlliance(alliance);
     this.robot.setAllianceColor(alliance);
@@ -341,7 +757,9 @@ export class SimEngine {
     this.localMatch.setDriveMode(mode);
     this.latestMatchState = { ...this.latestMatchState, driveMode: mode };
     this.pendingDriveMode = { value: mode, untilMs: performance.now() + 300 };
-    this.nt4.publishDriveMode(mode);
+    if (this.sessionMode === 'nt4') {
+      this.nt4.publishDriveMode(mode);
+    }
     this.pushHudNow();
   }
 
@@ -357,7 +775,9 @@ export class SimEngine {
     this.localMatch.setSpeedProfile(profile);
     this.latestMatchState = { ...this.latestMatchState, speedProfile: profile };
     this.pendingSpeedProfile = { value: profile, untilMs: performance.now() + 300 };
-    this.nt4.publishSpeedProfile(profile);
+    if (this.sessionMode === 'nt4') {
+      this.nt4.publishSpeedProfile(profile);
+    }
     this.pushHudNow();
   }
 
@@ -365,11 +785,17 @@ export class SimEngine {
     this.localMatch.selectAuton(id);
     this.latestMatchState = { ...this.latestMatchState, autonSelected: id };
     this.pendingAuton = { value: id, untilMs: performance.now() + 300 };
-    this.nt4.publishAutonSelected(id);
+    if (this.sessionMode === 'nt4') {
+      this.nt4.publishAutonSelected(id);
+    }
     this.pushHudNow();
   }
 
   public runAuton(): void {
+    if (this.isInMultiplayerRoom()) {
+      this.callbacks.onScoreToast?.('Leave Multiplayer room to run solo autonomous routines');
+      return;
+    }
     if (this.training.getActiveId() !== 'free') {
       this.stopScenario();
     }
@@ -378,7 +804,7 @@ export class SimEngine {
     this.scoringVisuals.clear();
 
     const selected = this.localMatch.getState().autonSelected;
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       const startPose = this.localMatch.getAutonStartPose(selected);
       this.nt4.publishAutonSelected(selected);
       this.nt4.publishMatchCommand('start-auton');
@@ -402,6 +828,10 @@ export class SimEngine {
   }
 
   public runCustomAuton(waypoints: ReadonlyArray<CustomAutonWaypoint>, preload = true): void {
+    if (this.isInMultiplayerRoom()) {
+      this.callbacks.onScoreToast?.('Leave Multiplayer room to run Custom Autonomous');
+      return;
+    }
     if (this.training.getActiveId() !== 'free') {
       this.stopScenario();
     }
@@ -410,7 +840,7 @@ export class SimEngine {
     this.scoringVisuals.clear();
 
     const startPose = this.localMatch.startCustomAuton(waypoints, preload);
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.nt4.publishMatchCommand('standby');
       this.ntResetGraceSec = 0.25;
       this.ntResetTargetWpi = { x: startPose.x, y: startPose.y };
@@ -426,6 +856,13 @@ export class SimEngine {
   }
 
   public startMatch(): void {
+    if (this.isInMultiplayerRoom()) {
+      this.input.clearAllOverrides();
+      this.scoringVisuals.clear();
+      this.multiplayer.sendMatchCommand('start-match');
+      this.pushHudNow();
+      return;
+    }
     if (this.training.getActiveId() !== 'free') {
       this.stopScenario();
     }
@@ -434,7 +871,7 @@ export class SimEngine {
     this.scoringVisuals.clear();
 
     const selected = this.localMatch.getState().autonSelected;
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       const startPose = this.localMatch.getAutonStartPose(selected);
       this.nt4.publishAutonSelected(selected);
       this.nt4.publishMatchCommand('start-match');
@@ -457,10 +894,15 @@ export class SimEngine {
   }
 
   public startTeleop(): void {
+    if (this.isInMultiplayerRoom()) {
+      this.multiplayer.sendMatchCommand('start-teleop');
+      this.pushHudNow();
+      return;
+    }
     if (this.training.getActiveId() !== 'free') {
       this.stopScenario();
     }
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.nt4.publishMatchCommand('start-teleop');
       this.latestMatchState = {
         ...this.latestMatchState,
@@ -474,12 +916,19 @@ export class SimEngine {
   }
 
   public resetMatch(): void {
+    if (this.isInMultiplayerRoom()) {
+      this.input.clearAllOverrides();
+      this.scoringVisuals.clear();
+      this.multiplayer.sendMatchCommand('reset');
+      this.pushHudNow();
+      return;
+    }
     this.input.clearAllOverrides();
     this.scoringVisuals.clear();
     this.restoreAllConsumedNotes();
     this.localMatch.resetMatch();
 
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.nt4.publishMatchCommand('reset');
       this.latestMatchState = this.localMatch.getState();
     } else {
@@ -492,7 +941,12 @@ export class SimEngine {
   }
 
   public preloadNote(): void {
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.isInMultiplayerRoom()) {
+      this.multiplayer.sendPreload();
+      this.pushHudNow();
+      return;
+    }
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.nt4.publishScoringCommand('preload');
       this.latestMatchState = { ...this.latestMatchState, hasGamePiece: true };
       this.robot.setCarryingNote(true);
@@ -561,6 +1015,11 @@ export class SimEngine {
   }
 
   public triggerIntake(): boolean {
+    if (this.isInMultiplayerRoom()) {
+      if (this.mpSpectating) return false;
+      this.multiplayer.sendIntake();
+      return true;
+    }
     if (this.latestMatchState.hasGamePiece) {
       return false;
     }
@@ -572,7 +1031,7 @@ export class SimEngine {
       this.consumeFieldNote(nearestId);
     }
 
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       if (found) {
         this.nt4.publishScoringCommand('intake');
         this.latestMatchState = { ...this.latestMatchState, hasGamePiece: true };
@@ -596,9 +1055,14 @@ export class SimEngine {
   }
 
   public triggerShootSpeaker(): boolean {
+    if (this.isInMultiplayerRoom()) {
+      if (this.mpSpectating) return false;
+      this.multiplayer.sendShootSpeaker();
+      return true;
+    }
     const pose = this.getActiveWpiPose();
 
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.nt4.publishScoringCommand('shoot-speaker');
       this.pushHudNow();
       return true;
@@ -620,9 +1084,14 @@ export class SimEngine {
   }
 
   public triggerScoreAmp(): boolean {
+    if (this.isInMultiplayerRoom()) {
+      if (this.mpSpectating) return false;
+      this.multiplayer.sendScoreAmp();
+      return true;
+    }
     const pose = this.getActiveWpiPose();
 
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.nt4.publishScoringCommand('score-amp');
       this.pushHudNow();
       return true;
@@ -697,12 +1166,15 @@ export class SimEngine {
       return this.training.getState();
     }
 
-    // Strict mutual exclusion: stop/reset any active Match or Auton (local & live NT4)
-    // and clear carried Note visual so Auton can NEVER hijack a Training Drill!
+    // Strict mutual exclusion: leave Multiplayer room & stop/reset any active Match or Auton
+    // so neither Multiplayer nor Auton can ever hijack a Training Drill!
+    if (this.sessionMode === 'multiplayer') {
+      this.setSessionMode('solo');
+    }
     this.input.clearAllOverrides();
     this.scoringVisuals.clear();
     this.localMatch.resetMatch();
-    if (this.nt4.isConnected() || this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && (this.nt4.isConnected() || this.nt4.hasLiveTelemetry())) {
       this.nt4.publishMatchCommand('standby');
     }
     this.latestMatchState = this.localMatch.getState();
@@ -811,7 +1283,9 @@ export class SimEngine {
 
   private resetRobotPoseOnly(wpiX: number, wpiY: number, headingDeg: number): void {
     this.teleportLocalAndPhysicsPose(wpiX, wpiY, headingDeg);
-    this.nt4.publishReset(wpiX, wpiY, headingDeg);
+    if (this.sessionMode === 'nt4') {
+      this.nt4.publishReset(wpiX, wpiY, headingDeg);
+    }
   }
 
   public resetAll(
@@ -819,10 +1293,16 @@ export class SimEngine {
     wpiY = DEFAULT_ROBOT_Y,
     headingDeg = DEFAULT_ROBOT_HEADING_DEG,
   ): void {
+    if (this.isInMultiplayerRoom()) {
+      this.scoringVisuals.clear();
+      this.multiplayer.sendMatchCommand('reset');
+      this.pushHudNow();
+      return;
+    }
     this.noteRespawnTimers.clear();
     this.scoringVisuals.clear();
     this.resetRobotPoseOnly(wpiX, wpiY, headingDeg);
-    if (this.nt4.hasLiveTelemetry()) {
+    if (this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry()) {
       this.ntResetGraceSec = 0.25;
       this.ntResetTargetWpi = { x: wpiX, y: wpiY };
     }
@@ -857,17 +1337,52 @@ export class SimEngine {
   }
 
   public getSnapshot(): SimStateSnapshot {
-    const live = this.nt4.hasLiveTelemetry();
+    const live = this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry();
+    const mpState = this.multiplayer.getClientState();
     const renderedWpi = threeToWpi(this.renderedX, 0, this.renderedZ);
     const scenarioPieces = this.physics.isReady() ? this.physics.getScenarioPieceSnapshots() : [];
     const defaultPieces = this.physics.isReady() ? this.physics.getGamePieceSnapshots() : [];
 
+    const remoteRobots: RemoteRobotSnapshot[] = Array.from(this.remoteRobots.values()).map((r) => {
+      const wpi = threeToWpi(r.curThreeX, 0, r.curThreeZ);
+      return {
+        id: r.id,
+        displayName: r.displayName,
+        alliance: r.alliance,
+        slot: r.slot,
+        wpiX: wpi.x,
+        wpiY: wpi.y,
+        headingDeg: threeYawRadToWpiHeadingDeg(r.curYawRad),
+        hasGamePiece: r.hasGamePiece,
+      };
+    });
+
+    const source: SimStateSnapshot['connection']['source'] =
+      this.sessionMode === 'multiplayer'
+        ? 'MULTIPLAYER'
+        : this.sessionMode === 'solo'
+          ? 'SOLO SESSION'
+          : live
+            ? 'NT4 LIVE'
+            : 'LOCAL SIM';
+
     return {
+      sessionMode: this.sessionMode,
       connection: {
-        connected: this.nt4.isConnected(),
-        source: live ? 'NT4 LIVE' : 'LOCAL SIM',
+        connected:
+          this.sessionMode === 'multiplayer'
+            ? mpState.connected
+            : this.sessionMode === 'nt4'
+              ? this.nt4.isConnected()
+              : false,
+        source,
         url: this.nt4.getUrl(),
-        telemetryHz: live ? this.nt4.getTelemetryHz() : 50,
+        telemetryHz:
+          this.sessionMode === 'multiplayer'
+            ? 25
+            : live
+              ? this.nt4.getTelemetryHz()
+              : 50,
         heartbeat: this.latestTelemetry.heartbeat,
       },
       mode: this.mode,
@@ -888,6 +1403,8 @@ export class SimEngine {
       },
       cad: this.cadLoader.getStatus(),
       gamePieces: scenarioPieces.length > 0 ? scenarioPieces : defaultPieces,
+      remoteRobots,
+      multiplayer: mpState,
       training: this.training.getState(),
       match: this.latestMatchState,
       ghost: this.ghostRecorder.getState(),
@@ -916,12 +1433,19 @@ export class SimEngine {
     // 1. Sample driver inputs (Keyboard / Touch / Gamepad / QA programmatic override)
     const driveCmd: DriveCommand = this.input.sampleDriveCommand();
 
-    // 2. Fuse telemetry & match state: NT4 LIVE when backend streams, otherwise LOCAL SIM
-    const isLive = this.nt4.hasLiveTelemetry();
-    const isCustomAuton = this.localMatch.isCustomAutonActive();
+    // 2. Fuse telemetry & match state: NT4 LIVE (nt4 mode), Multiplayer Room, or isolated Solo/Local Sim
+    const inMpRoom = this.isInMultiplayerRoom();
+    const isLive = this.sessionMode === 'nt4' && this.nt4.hasLiveTelemetry();
+    const isCustomAuton = !inMpRoom && this.localMatch.isCustomAutonActive();
     let commandToPublish: DriveCommand = driveCmd;
 
-    if (isLive && !isCustomAuton) {
+    if (inMpRoom) {
+      // In Multiplayer room: local bot kinematics run smoothly locally (when seated);
+      // match state & scoring are authoritative from the room server!
+      if (!this.mpSpectating) {
+        this.latestTelemetry = this.localSim.step(driveCmd, dtSec);
+      }
+    } else if (isLive && !isCustomAuton) {
       const liveTel = this.nt4.readTelemetry(this.latestTelemetry);
       if (this.ntResetGraceSec > 0 && this.ntResetTargetWpi) {
         const distToReset = Math.hypot(
@@ -1044,8 +1568,8 @@ export class SimEngine {
       this.syncObservedCounters(this.latestMatchState);
     }
 
-    // Publish drive commands to NT4 at ~50 Hz (every 20 ms) whenever connected
-    if (this.nt4.isConnected() && nowMs - this.lastNtPublishMs >= 20) {
+    // Publish drive commands to NT4 at ~50 Hz (every 20 ms) whenever in NT4 mode & connected
+    if (this.sessionMode === 'nt4' && this.nt4.isConnected() && nowMs - this.lastNtPublishMs >= 20) {
       this.nt4.publishDriveCommand(commandToPublish);
       this.lastNtPublishMs = nowMs;
     }
@@ -1053,8 +1577,8 @@ export class SimEngine {
     // Keep carried orange Note visual on robot synced to `hasGamePiece`
     this.robot.setCarryingNote(this.latestMatchState.hasGamePiece);
 
-    // Tick consumed field Note respawn timers (outside AUTON so Auton field stays clean)
-    if (this.latestMatchState.phase !== 'AUTON' && this.noteRespawnTimers.size > 0) {
+    // Tick consumed field Note respawn timers (solo/NT4 only; multiplayer server owns note respawns!)
+    if (!inMpRoom && this.latestMatchState.phase !== 'AUTON' && this.noteRespawnTimers.size > 0) {
       for (const [id, remaining] of this.noteRespawnTimers.entries()) {
         const next = remaining - dtSec;
         if (next <= 0) {
@@ -1076,12 +1600,13 @@ export class SimEngine {
     const isLiveAuton = isLive && !isCustomAuton && this.latestMatchState.phase === 'AUTON';
     const useDirectVelocity = !isLiveAuton;
 
-    // 4b. Pre-sync kinematic defender targets to `elapsedSec + dtSec` to eliminate 1-frame collider lag!
+    // 4b. Pre-sync kinematic defender targets & remote multiplayer robots BEFORE Rapier step!
     const preTrainingState = this.training.getState();
     const upcomingDefenders = this.training.peekDefendersAt(dtSec);
     if (upcomingDefenders.length > 0) {
       this.physics.updateScenarioDefenders(upcomingDefenders);
     }
+    this.stepRemoteRobotsVisualsAndPhysics(dtSec);
 
     // 5. Step Rapier3D physics world & apply Visual-Only vs Physics-Interaction robot placement
     const physPose = this.physics.step(
@@ -1135,9 +1660,8 @@ export class SimEngine {
         ? threeYawRadToWpiHeadingDeg(this.renderedYawRad)
         : this.latestTelemetry.headingDeg;
 
-    // In LOCAL SIM / Custom Auton + Physics mode, keep LocalSwerveSim & telemetry synced to
-    // the real Rapier3D pose every frame so bumping obstacles never builds invisible-wall clamp!
-    if (this.mode === 'physics' && (!isLive || isCustomAuton)) {
+    // In LOCAL SIM / Solo / Multiplayer / Custom Auton + Physics mode, keep LocalSwerveSim synced
+    if (this.mode === 'physics' && !this.mpSpectating && (!isLive || isCustomAuton)) {
       this.localSim.syncPose(activeWpiPose.x, activeWpiPose.y, activeHeadingDeg);
       this.latestTelemetry = {
         ...this.latestTelemetry,
@@ -1145,6 +1669,37 @@ export class SimEngine {
         y: activeWpiPose.y,
         headingDeg: activeHeadingDeg,
       };
+    }
+
+    // Stream local robot pose (~25 Hz) and nearby pushed game pieces (~10 Hz) in Multiplayer room
+    if (inMpRoom && !this.mpSpectating) {
+      if (nowMs - this.lastMpPoseSendMs >= 40) {
+        this.lastMpPoseSendMs = nowMs;
+        this.multiplayer.sendPose({
+          x: activeWpiPose.x,
+          y: activeWpiPose.y,
+          headingDeg: activeHeadingDeg,
+          vx: this.latestTelemetry.vx,
+          vy: this.latestTelemetry.vy,
+          omegaDegPerSec: this.latestTelemetry.omegaDegPerSec,
+          driveMode: this.input.getDriveMode(),
+          modules: this.latestTelemetry.modules,
+        });
+      }
+      if (nowMs - this.lastMpPieceSyncMs >= 100 && this.physics.isReady()) {
+        this.lastMpPieceSyncMs = nowMs;
+        const nearbyMoving = this.physics
+          .getGamePieceSnapshots()
+          .filter(
+            (p) =>
+              p.speed > 0.08 &&
+              Math.hypot(p.wpiPosition.x - activeWpiPose.x, p.wpiPosition.y - activeWpiPose.y) <= 2.2,
+          )
+          .map((p) => ({ id: p.id, x: p.wpiPosition.x, y: p.wpiPosition.y }));
+        if (nearbyMoving.length > 0) {
+          this.multiplayer.sendPieceSync(nearbyMoving);
+        }
+      }
     }
 
     // 6b. Animate 3D parabolic Note shot arcs, Speaker/Amp hit flashes & Aim Sightline Range Rings

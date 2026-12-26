@@ -122,6 +122,22 @@ test_web_sim() {
   )
 }
 
+test_sim_server() {
+  (
+    cd "${REPO_ROOT}/sim_server" &&
+    if [ ! -d "node_modules" ]; then
+      if [ -f "package-lock.json" ]; then
+        npm ci
+      else
+        npm install
+      fi
+    fi &&
+    npm run typecheck &&
+    npm run test &&
+    npm run build
+  )
+}
+
 test_unity_sim() {
   (
     cd "${REPO_ROOT}/unity_sim" &&
@@ -151,6 +167,7 @@ test_sample_glb() {
 
 run_suite "wpi_robot (Gradle build & JUnit 5 tests)" test_wpi_robot
 run_suite "web_sim (TypeScript + Vitest + Vite build)" test_web_sim
+run_suite "sim_server (Auth, Admin & 3v3 Multiplayer tests + build)" test_sim_server
 run_suite "unity_sim (.NET C# unit & NT4 integration tests)" test_unity_sim
 run_suite "Sample CAD Assets (glTF 2.0 binary verification)" test_sample_glb
 

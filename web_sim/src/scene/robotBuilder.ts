@@ -30,6 +30,7 @@ export interface RobotVisualRig {
   robotCameraAnchor: THREE.Object3D;
   robotCameraLookTarget: THREE.Object3D;
   setAllianceColor: (alliance: AllianceColor) => void;
+  setNameplate: (text: string | null, alliance?: AllianceColor) => void;
   updateModules: (modules: readonly ModuleTelemetry[], dtSec: number) => void;
   setCarryingNote: (carrying: boolean) => void;
   isCarryingNote: () => boolean;
@@ -519,6 +520,70 @@ export function buildRobot(): RobotVisualRig {
     bumperCapMat.color.set(alliance === 'blue' ? '#1d4ed8' : '#dc2626');
   };
 
+  // Optional floating 3D nameplate above robot mast for multiplayer player identification
+  let nameplateSprite: THREE.Sprite | null = null;
+  let nameplateTex: THREE.CanvasTexture | null = null;
+  let nameplateMat: THREE.SpriteMaterial | null = null;
+  let lastNameplateKey = '';
+
+  const setNameplate = (text: string | null, alliance: AllianceColor = 'blue'): void => {
+    const clean = text?.trim() || '';
+    const key = clean ? `${alliance}:${clean}` : '';
+    if (key === lastNameplateKey) return;
+    lastNameplateKey = key;
+
+    if (!clean) {
+      if (nameplateSprite) nameplateSprite.visible = false;
+      return;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 384;
+    canvas.height = 76;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // Pill background
+    const r = 18;
+    ctx.beginPath();
+    ctx.roundRect(6, 8, canvas.width - 12, canvas.height - 16, r);
+    ctx.fillStyle = 'rgba(11, 17, 29, 0.88)';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = alliance === 'blue' ? '#3b82f6' : '#ef4444';
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 30px Inter, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(clean.slice(0, 22), canvas.width / 2, canvas.height / 2 + 1);
+
+    const nextTex = new THREE.CanvasTexture(canvas);
+    nextTex.colorSpace = THREE.SRGBColorSpace;
+
+    if (!nameplateSprite) {
+      nameplateMat = new THREE.SpriteMaterial({
+        map: nextTex,
+        transparent: true,
+        depthTest: false,
+      });
+      nameplateSprite = new THREE.Sprite(nameplateMat);
+      nameplateSprite.position.set(0, 1.05, 0);
+      nameplateSprite.scale.set(1.25, 0.25, 1);
+      nameplateSprite.renderOrder = 20;
+      root.add(nameplateSprite);
+    } else if (nameplateMat) {
+      nameplateMat.map = nextTex;
+      nameplateMat.needsUpdate = true;
+      nameplateSprite.visible = true;
+    }
+
+    nameplateTex?.dispose();
+    nameplateTex = nextTex;
+  };
+
   const updateModules = (modules: readonly ModuleTelemetry[], dtSec: number): void => {
     for (let i = 0; i < swerveModules.length && i < modules.length; i++) {
       const rig = swerveModules[i];
@@ -530,6 +595,8 @@ export function buildRobot(): RobotVisualRig {
   };
 
   const dispose = (): void => {
+    nameplateTex?.dispose();
+    nameplateMat?.dispose();
     disposeObject3DResources(root);
     blueTex.dispose();
     redTex.dispose();
@@ -545,6 +612,7 @@ export function buildRobot(): RobotVisualRig {
     robotCameraAnchor,
     robotCameraLookTarget,
     setAllianceColor,
+    setNameplate,
     updateModules,
     setCarryingNote,
     isCarryingNote,

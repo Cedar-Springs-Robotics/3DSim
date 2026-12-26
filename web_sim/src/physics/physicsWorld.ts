@@ -73,6 +73,7 @@ export class PhysicsWorld {
   private pieces: GamePieceBody[] = [];
   private scenarioConeBodies: RAPIER.RigidBody[] = [];
   private scenarioDefenders = new Map<string, RAPIER.RigidBody>();
+  private remoteRobotBodies = new Map<string, RAPIER.RigidBody>();
   private scenarioPieces: GamePieceBody[] = [];
   private hiddenPieceIds = new Set<string>();
   private defaultPiecesActive = true;
@@ -112,6 +113,7 @@ export class PhysicsWorld {
     this.pieces = [];
     this.scenarioConeBodies = [];
     this.scenarioDefenders.clear();
+    this.remoteRobotBodies.clear();
     this.scenarioPieces = [];
     this.hiddenPieceIds.clear();
     this.robotBody = null;
@@ -377,6 +379,95 @@ export class PhysicsWorld {
 
   public isGamePieceActive(id: string): boolean {
     return this.defaultPiecesActive && !this.hiddenPieceIds.has(id);
+  }
+
+  /**
+   * Smoothly syncs a default field game piece to an authoritative multiplayer coordinate.
+   */
+  public syncGamePiecePose(id: string, wpiX: number, wpiY: number, yawRad = 0): void {
+    if (!this.initialized || !this.defaultPiecesActive || this.hiddenPieceIds.has(id)) return;
+    if (!Number.isFinite(wpiX) || !Number.isFinite(wpiY)) return;
+    const piece = this.pieces.find((p) => p.id === id);
+    if (!piece) return;
+    const three = wpiToThree(wpiX, wpiY, 0);
+    const cur = piece.body.translation();
+    const dist = Math.hypot(three.x - cur.x, three.z - cur.z);
+    if (dist < 0.04) return;
+    const y = piece.kind === 'note' ? PIECE_NOTE_HALF_H + 0.005 : PIECE_CUBE_HALF + 0.005;
+    const alpha = dist > 1.5 ? 1.0 : 0.35;
+    piece.body.setTranslation(
+      {
+        x: cur.x + (three.x - cur.x) * alpha,
+        y,
+        z: cur.z + (three.z - cur.z) * alpha,
+      },
+      true,
+    );
+    if (Number.isFinite(yawRad)) {
+      piece.body.setRotation(
+        { x: 0, y: Math.sin(yawRad / 2), z: 0, w: Math.cos(yawRad / 2) },
+        true,
+      );
+    }
+    piece.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+  }
+
+  /**
+   * Creates/updates kinematic Rapier3D colliders for remote multiplayer robots (3v3 bumping & defense!).
+   */
+  public syncRemoteRobots(
+    bots: ReadonlyArray<{ id: string; wpiX: number; wpiY: number; headingDeg: number }>,
+  ): void {
+    if (!this.initialized || !this.world) return;
+    const activeIds = new Set<string>();
+
+    for (const bot of bots) {
+      if (!Number.isFinite(bot.wpiX) || !Number.isFinite(bot.wpiY) || !Number.isFinite(bot.headingDeg)) {
+        continue;
+      }
+      activeIds.add(bot.id);
+      const pos = wpiToThree(bot.wpiX, bot.wpiY, 0);
+      const yaw = wpiHeadingToThreeYawRad(bot.headingDeg);
+      const rot = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+
+      let body = this.remoteRobotBodies.get(bot.id);
+      if (!body) {
+        const bodyDesc = RAPIER.RigidBodyDesc.kinematicPositionBased()
+          .setTranslation(pos.x, ROBOT_BODY_CENTER_Y, pos.z)
+          .setRotation(rot);
+        body = this.world.createRigidBody(bodyDesc);
+        const col = RAPIER.ColliderDesc.cuboid(
+          ROBOT_BUMPER_HALF_M,
+          ROBOT_HALF_HEIGHT,
+          ROBOT_BUMPER_HALF_M,
+        )
+          .setFriction(0.22)
+          .setRestitution(0.14);
+        this.world.createCollider(col, body);
+        this.remoteRobotBodies.set(bot.id, body);
+      } else {
+        body.setNextKinematicTranslation({ x: pos.x, y: ROBOT_BODY_CENTER_Y, z: pos.z });
+        body.setNextKinematicRotation(rot);
+      }
+    }
+
+    for (const [id, body] of this.remoteRobotBodies.entries()) {
+      if (!activeIds.has(id)) {
+        this.world.removeRigidBody(body);
+        this.remoteRobotBodies.delete(id);
+      }
+    }
+  }
+
+  public clearRemoteRobots(): void {
+    if (!this.initialized || !this.world) {
+      this.remoteRobotBodies.clear();
+      return;
+    }
+    for (const body of this.remoteRobotBodies.values()) {
+      this.world.removeRigidBody(body);
+    }
+    this.remoteRobotBodies.clear();
   }
 
   /**

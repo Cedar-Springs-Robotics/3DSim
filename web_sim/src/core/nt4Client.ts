@@ -503,7 +503,11 @@ export class Nt4Client {
     }
   }
 
-  public dispose(): void {
+  /**
+   * Stops active connection and reconnect timers while preserving status listeners
+   * (used when switching to Solo Session or Multiplayer mode).
+   */
+  public stop(): void {
     this.disposed = true;
     this.clearTimers();
     if (this.ws) {
@@ -511,8 +515,12 @@ export class Nt4Client {
       this.ws = null;
       this.closeSocket(old);
     }
-    this.statusListeners.clear();
     this.setConnected(false);
+  }
+
+  public dispose(): void {
+    this.stop();
+    this.statusListeners.clear();
   }
 
   private clearTimers(): void {

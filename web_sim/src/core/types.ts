@@ -2,6 +2,118 @@ import type { TrainingStateSnapshot } from '../training/trainingManager';
 
 export type SimMode = 'visual' | 'physics';
 
+export type SessionMode = 'solo' | 'multiplayer' | 'nt4';
+
+export type MultiplayerSeatRole = 'blue' | 'red' | 'spectator';
+
+export type UserRole = 'admin' | 'player';
+
+export interface AuthUserSnapshot {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  enabled: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface AllianceScoreSummary {
+  total: number;
+  auto: number;
+  teleop: number;
+  speakerCount: number;
+  ampCount: number;
+  leaveCount: number;
+}
+
+export interface MultiplayerPlayerSnapshot {
+  id: string;
+  username: string;
+  displayName: string;
+  role: MultiplayerSeatRole;
+  slot: 1 | 2 | 3 | null;
+  isHost: boolean;
+  x: number;
+  y: number;
+  headingDeg: number;
+  vx: number;
+  vy: number;
+  omegaDegPerSec: number;
+  hasGamePiece: boolean;
+  driveMode: DriveMode;
+  modules: [ModuleTelemetry, ModuleTelemetry, ModuleTelemetry, ModuleTelemetry];
+}
+
+export interface MultiplayerPieceSnapshot {
+  id: string;
+  kind: 'note' | 'cube';
+  x: number;
+  y: number;
+  yawRad: number;
+  active: boolean;
+  respawnRemainingSec: number;
+}
+
+export interface MultiplayerMatchSnapshot {
+  phase: MatchPhase;
+  timeRemaining: number;
+  blue: AllianceScoreSummary;
+  red: AllianceScoreSummary;
+  lastEvent: string;
+  lastEventSeq: number;
+}
+
+export interface MultiplayerRoomSummary {
+  code: string;
+  name: string;
+  blueCount: number;
+  redCount: number;
+  spectatorCount: number;
+  maxPerSide: number;
+  phase: MatchPhase;
+  hostName: string;
+  createdAt: string;
+}
+
+export interface MultiplayerRoomSnapshot {
+  code: string;
+  name: string;
+  maxPerSide: number;
+  players: MultiplayerPlayerSnapshot[];
+  pieces: MultiplayerPieceSnapshot[];
+  match: MultiplayerMatchSnapshot;
+  serverTimeMs: number;
+}
+
+export interface RemoteRobotSnapshot {
+  id: string;
+  displayName: string;
+  alliance: AllianceColor;
+  slot: 1 | 2 | 3;
+  wpiX: number;
+  wpiY: number;
+  headingDeg: number;
+  hasGamePiece: boolean;
+}
+
+export interface MultiplayerClientStateSnapshot {
+  connected: boolean;
+  inRoom: boolean;
+  roomCode: string | null;
+  roomName: string | null;
+  yourId: string | null;
+  yourRole: MultiplayerSeatRole | null;
+  yourSlot: 1 | 2 | 3 | null;
+  isHost: boolean;
+  maxPerSide: number;
+  blueCount: number;
+  redCount: number;
+  spectatorCount: number;
+  players: MultiplayerPlayerSnapshot[];
+  match: MultiplayerMatchSnapshot | null;
+}
+
 export type DriveMode = 'swerve-field' | 'swerve-robot' | 'arcade' | 'tank';
 
 export type SpeedProfile = 'rookie' | 'standard' | 'turbo';
@@ -154,9 +266,10 @@ export interface GhostStateSnapshot {
 }
 
 export interface SimStateSnapshot {
+  sessionMode: SessionMode;
   connection: {
     connected: boolean;
-    source: 'NT4 LIVE' | 'LOCAL SIM';
+    source: 'NT4 LIVE' | 'LOCAL SIM' | 'SOLO SESSION' | 'MULTIPLAYER';
     url: string;
     telemetryHz: number;
     heartbeat: number;
@@ -187,6 +300,8 @@ export interface SimStateSnapshot {
     rotationPreset: CadRotationPreset;
   };
   gamePieces: GamePieceSnapshot[];
+  remoteRobots: RemoteRobotSnapshot[];
+  multiplayer: MultiplayerClientStateSnapshot;
   training: TrainingStateSnapshot;
   match: MatchStateSnapshot;
   ghost: GhostStateSnapshot;

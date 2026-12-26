@@ -1,0 +1,17 @@
+.git
+.github
+.forgejo
+.sim-pids
+.DS_Store
+.env
+.env.*
+!.env.example
+*.log
+**/node_modules
+**/dist
+wpi_robot/build
+wpi_robot/.gradle
+unity_sim
+qa
+docs/media
+networktables.json*

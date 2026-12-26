@@ -10,7 +10,16 @@ import type {
   SpeedProfile,
 } from './types';
 
-export type ModalOverlayState = 'none' | 'confirm' | 'training' | 'gamepad' | 'auton' | 'match-complete';
+export type ModalOverlayState =
+  | 'none'
+  | 'confirm'
+  | 'training'
+  | 'gamepad'
+  | 'auton'
+  | 'match-complete'
+  | 'multiplayer'
+  | 'admin'
+  | 'auth';
 
 export const GAMEPAD_CAL_STORAGE_KEY = 'frc_sim_gamepad_cal_v1';
 
@@ -34,6 +43,7 @@ export interface InputCallbacks {
   onCycleDriveMode?: () => void;
   onToggleMatchPanel?: () => void;
   onToggleBotConfig?: () => void;
+  onToggleMultiplayerModal?: () => void;
   onIntake?: () => void;
   onShootSpeaker?: () => void;
   onScoreAmp?: () => void;
@@ -376,6 +386,12 @@ export class InputManager {
     if (e.code === 'KeyB') {
       e.preventDefault();
       this.callbacks.onToggleBotConfig?.();
+      return;
+    }
+
+    if (e.code === 'KeyL') {
+      e.preventDefault();
+      this.callbacks.onToggleMultiplayerModal?.();
       return;
     }
 

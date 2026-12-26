@@ -23,11 +23,12 @@ wpi_robot/simgui*.json
 *.jar
 !wpi_robot/gradle/wrapper/gradle-wrapper.jar
 
-# Node / Web Sim / QA tooling
+# Node / Web Sim / Sim Server / QA tooling
 node_modules/
 **/dist/
 web_sim/.vite/
 web_sim/coverage/
+sim_server/data/
 qa/node_modules/
 qa/tmp*
 qa/keyframes/

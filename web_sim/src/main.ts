@@ -1,8 +1,11 @@
 import './styles.css';
+import { AuthClient, isStaticPassUnlocked } from './core/authClient';
 import {
   exportCustomAutonToJava,
   type CustomAutonWaypoint,
 } from './core/customAuton';
+import type { PreferredSide } from './core/multiplayerClient';
+import { resolveServerConfig } from './core/serverConfig';
 import type {
   AllianceColor,
   AutonId,
@@ -13,6 +16,8 @@ import type {
   GamepadCalibration,
   GhostStateSnapshot,
   MatchStateSnapshot,
+  MultiplayerSeatRole,
+  SessionMode,
   SimMode,
   SimStateSnapshot,
   SpeedProfile,
@@ -24,6 +29,14 @@ import { HudController } from './ui/hudController';
 
 export interface FrcSimTestHook {
   getState: () => SimStateSnapshot;
+  setSessionMode: (mode: SessionMode) => void;
+  openMultiplayerModal: (prefillCode?: string) => void;
+  openAdminConsole: (tab?: 'users' | 'rooms' | 'account') => void;
+  connectMultiplayer: (guestName?: string) => Promise<void>;
+  createMultiplayerRoom: (name?: string, side?: PreferredSide) => void;
+  joinMultiplayerRoom: (code: string, side?: PreferredSide) => void;
+  switchMultiplayerSide: (side: MultiplayerSeatRole) => void;
+  leaveMultiplayerRoom: () => void;
   setDriveInput: (vx: number | null, vy?: number, omega?: number) => void;
   clearDriveInput: () => void;
   setCamera: (camera: CameraId | string) => void;
@@ -155,24 +168,84 @@ async function bootstrap(): Promise<void> {
       throw new Error('Missing #viewport element');
     }
 
+    const config = resolveServerConfig();
+    let serverEnabled = config.serverEnabled;
+    const authClient = new AuthClient(config.httpBaseUrl);
+
     let hud: HudController | null = null;
     const engine = new SimEngine(viewport, {
+      initialSessionMode: config.defaultSessionMode,
       onHudUpdate: (snap) => hud?.render(snap),
       onToggleTrainingDrawer: () => hud?.toggleTrainingDrawer(),
       onToggleMatchPanel: () => hud?.toggleMatchPanel(),
       onToggleBotConfig: () => hud?.toggleBotConfigPanel(),
+      onToggleMultiplayerModal: () => hud?.toggleMultiplayerModal(),
       onToggleMiniMap: () => hud?.toggleMiniMap(),
       onScoreToast: (msg) => hud?.showScoreToast(msg),
+      onMultiplayerStateChange: (state) => hud?.onMultiplayerStateChange(state),
+      onMultiplayerRoomList: (rooms) => hud?.onMultiplayerRoomList(rooms),
+      onMultiplayerError: (_code, msg) => hud?.onMultiplayerError(msg),
+      onMultiplayerAuthRevoked: (reason) => hud?.handleAuthRevoked(reason),
       onEscape: () => hud?.handleEscape(),
       getModalState: () => hud?.getModalState() ?? 'none',
     });
     activeEngine = engine;
-    hud = new HudController(engine);
+
+    const handlePostAuthRoutes = async (): Promise<void> => {
+      if (!hud) return;
+      if (config.initialAdminRoute) {
+        if (authClient.getUser()?.role === 'admin') {
+          hud.openAdminConsole('users');
+        } else {
+          if (typeof window !== 'undefined' && /\/admin\/?$/.test(window.location.pathname)) {
+            const nextPath = window.location.pathname.replace(/\/admin\/?$/, '/') || '/';
+            window.history.replaceState({}, '', `${nextPath}${window.location.search}${window.location.hash}`);
+          }
+          hud.showScoreToast('Administrator access required for /admin');
+        }
+      } else if (config.initialRoomCode && serverEnabled) {
+        engine.setSessionMode('multiplayer');
+        try {
+          await hud.connectMultiplayerNow();
+          engine.joinMultiplayerRoom(config.initialRoomCode, 'auto');
+        } catch (err) {
+          hud.openMultiplayerModal(config.initialRoomCode);
+          hud.onMultiplayerError(
+            err instanceof Error ? err.message : 'Could not join room automatically.',
+          );
+        }
+      }
+    };
+
+    hud = new HudController(engine, {
+      authClient,
+      isServerEnabled: () => serverEnabled,
+      onServerBaseUrlChange: (nextUrl) => {
+        serverEnabled = nextUrl.length > 0 || Boolean(window.__FRC_SIM_SERVER__?.enabled);
+      },
+      onAuthenticated: () => {
+        void handlePostAuthRoutes();
+      },
+      onSignedOut: () => {
+        if (authClient.isAuthEnabled()) {
+          hud?.authModal.openLogin();
+        }
+      },
+    });
     activeHud = hud;
 
     // Expose thin deterministic observer/automation hook alongside normal keyboard & UI controls
     window.__FRC_SIM__ = {
       getState: () => engine.getSnapshot(),
+      setSessionMode: (mode) => engine.setSessionMode(mode),
+      openMultiplayerModal: (prefillCode) => hud?.openMultiplayerModal(prefillCode),
+      openAdminConsole: (tab) => hud?.openAdminConsole(tab),
+      connectMultiplayer: (guestName) =>
+        hud ? hud.connectMultiplayerNow(guestName) : Promise.resolve(),
+      createMultiplayerRoom: (name, side) => engine.createMultiplayerRoom(name, side),
+      joinMultiplayerRoom: (code, side) => engine.joinMultiplayerRoom(code, side),
+      switchMultiplayerSide: (side) => engine.switchMultiplayerSide(side),
+      leaveMultiplayerRoom: () => engine.leaveMultiplayerRoom(),
       setDriveInput: (vx, vy = 0, omega = 0) => engine.input.setProgrammaticDrive(vx, vy, omega),
       clearDriveInput: () => engine.input.clearAllOverrides(),
       setCamera: (cam) => {
@@ -190,7 +263,12 @@ async function bootstrap(): Promise<void> {
         engine.cadLoader.setRotationPreset(rotationPreset);
       },
       resetCad: () => engine.cadLoader.resetToDefault(),
-      setNt4Url: (url) => engine.nt4.setUrl(url),
+      setNt4Url: (url) => {
+        if (engine.getSessionMode() !== 'nt4') {
+          engine.setSessionMode('nt4');
+        }
+        engine.nt4.setUrl(url);
+      },
       listScenarios: () => engine.listScenarios(),
       startScenario: (id) => {
         hud?.setTrainingDrawerOpen(false);
@@ -239,6 +317,38 @@ async function bootstrap(): Promise<void> {
 
     await engine.start();
     setBootOverlayState('ready');
+
+    // Initialize Auth / Multi-User Gate when sim_server or static passcode is configured
+    if (serverEnabled) {
+      const requireFailClosedAuth =
+        Boolean(window.__FRC_SIM_SERVER__?.authEnabled) ||
+        Boolean(
+          typeof import.meta !== 'undefined' &&
+            import.meta.env &&
+            String(import.meta.env.VITE_SIM_SERVER_URL || '').trim(),
+        );
+      try {
+        const status = await authClient.fetchStatus();
+        hud.renderAccountBar(status.user);
+        if (status.authEnabled && status.needsSetup) {
+          hud.authModal.openSetup();
+        } else if (status.authEnabled && !status.user) {
+          hud.authModal.openLogin();
+        } else {
+          await handlePostAuthRoutes();
+        }
+      } catch (err) {
+        console.warn('[sim3d] Server status check failed:', err);
+        if (requireFailClosedAuth) {
+          hud.authModal.openLogin(
+            '',
+            'Unable to reach authentication server. Check network and sign in to continue.',
+          );
+        }
+      }
+    } else if (config.staticAccessHash && !isStaticPassUnlocked(config.staticAccessHash)) {
+      hud.authModal.openStaticPasscode(config.staticAccessHash);
+    }
   } catch (err) {
     disposeActiveInstances();
     const message = err instanceof Error ? err.message : String(err);

@@ -46,12 +46,35 @@
           </div>
 
           <div class="telemetry-body" id="telemetry-body">
-            <div class="conn-row">
-              <span class="conn-badge local" id="hud-conn-badge">LOCAL SIM</span>
-              <span class="conn-meta" id="hud-conn-meta">Connecting NT4…</span>
+            <!-- Account Bar (shown when logged in via sim_server) -->
+            <div class="account-bar hidden" id="hud-account-bar">
+              <span class="account-user" id="hud-account-user">@driver</span>
+              <div class="account-actions">
+                <button id="btn-open-admin" type="button" class="mini-pill-btn accent hidden">Admin</button>
+                <button id="btn-open-account" type="button" class="mini-pill-btn">PW</button>
+                <button id="btn-sign-out" type="button" class="mini-pill-btn danger">Sign Out</button>
+              </div>
             </div>
 
-            <div class="nt-input-row">
+            <!-- Session Mode Switcher: Isolated Solo | 3v3 Multiplayer | WPILib NT4 -->
+            <div class="session-switch-bar" role="group" aria-label="Simulation Session Mode">
+              <button type="button" class="session-seg-btn active" data-hud-session-mode="solo" title="Private isolated solo session">Solo</button>
+              <button type="button" class="session-seg-btn" data-hud-session-mode="multiplayer" title="3v3 Multiplayer Rooms (L)">3v3 MP (L)</button>
+              <button type="button" class="session-seg-btn" data-hud-session-mode="nt4" title="Connect to WPILib NT4 Robot Code">NT4</button>
+            </div>
+
+            <div class="conn-row">
+              <span class="conn-badge local" id="hud-conn-badge">SOLO SESSION</span>
+              <span class="conn-meta" id="hud-conn-meta">Private isolated 60 FPS sim</span>
+            </div>
+
+            <!-- Active Multiplayer Room Quick Strip (visible in Multiplayer mode) -->
+            <div class="mp-hud-strip hidden" id="hud-mp-strip">
+              <span class="mp-hud-room-meta" id="hud-mp-room-meta">Not in a room</span>
+              <button id="btn-open-mp-lobby" type="button" class="small-btn accent-subtle">Lobby (L)</button>
+            </div>
+
+            <div class="nt-input-row" id="hud-nt-row">
               <input
                 id="hud-nt-url"
                 type="text"
@@ -143,7 +166,32 @@
           <div class="training-tip" id="training-pill-tip">Drive smoothly through the cyan gate!</div>
         </section>
 
-        <!-- Top-Center Live Match Scoreboard Pill (mutually exclusive with Training Pill) -->
+        <!-- Top-Center 3v3 Multiplayer Scoreboard Pill (shown when inside a Multiplayer room) -->
+        <section class="glass-card mp-pill hidden" id="mp-scoreboard-pill" aria-live="polite">
+          <div class="mp-pill-top">
+            <div class="mp-pill-score blue">
+              <span class="mp-pill-alliance">BLUE <span id="mp-pill-blue-bots">0/3</span></span>
+              <span class="mp-pill-pts" id="mp-pill-blue-pts">0</span>
+            </div>
+            <div class="mp-pill-center">
+              <span class="phase-badge standby" id="mp-pill-phase">STANDBY</span>
+              <span class="mp-pill-clock" id="mp-pill-clock">00.0s</span>
+              <span class="mp-pill-room-tag" id="mp-pill-room-tag">ROOM ------</span>
+            </div>
+            <div class="mp-pill-score red">
+              <span class="mp-pill-pts" id="mp-pill-red-pts">0</span>
+              <span class="mp-pill-alliance">RED <span id="mp-pill-red-bots">0/3</span></span>
+            </div>
+          </div>
+          <div class="mp-pill-bottom">
+            <span class="mp-pill-seat-chip" id="mp-pill-seat">B1</span>
+            <span class="score-chip note-chip hidden" id="mp-pill-note">● NOTE</span>
+            <span class="mp-pill-event" id="mp-pill-event">Press L for Room Roster &amp; Start Match</span>
+            <button id="btn-mp-pill-lobby" type="button" class="mini-pill-btn accent">Room (L)</button>
+          </div>
+        </section>
+
+        <!-- Top-Center Live Match Scoreboard Pill (mutually exclusive with Training Pill & MP Pill) -->
         <section class="glass-card match-pill hidden" id="match-scoreboard-pill" aria-live="polite">
           <div class="match-pill-top">
             <div class="match-pill-phase-wrap">
@@ -749,6 +797,277 @@
         <div class="complete-actions">
           <button id="btn-match-complete-rematch" type="button" class="pill-btn active-blue">Rematch</button>
           <button id="btn-match-complete-close" type="button" class="pill-btn reset-btn">Close / Free Practice</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Auth Gate Overlay (First-Time Admin Setup, Team Login, or Static Passcode) -->
+    <div class="modal-backdrop auth-backdrop hidden" id="auth-modal-backdrop">
+      <section class="glass-card modal-card auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title">
+        <div class="auth-header">
+          <h2 id="auth-modal-title">Sign In — FRC 3D Simulator</h2>
+          <p class="modal-sub" id="auth-modal-sub">Enter your team credentials to launch the simulator.</p>
+        </div>
+        <form id="auth-form" class="auth-form" novalidate>
+          <label class="form-field" id="auth-username-wrap">
+            <span>Username</span>
+            <input id="auth-username" type="text" autocomplete="username" spellcheck="false" placeholder="e.g. driver1" required />
+          </label>
+          <label class="form-field hidden" id="auth-displayname-wrap">
+            <span>Display Name</span>
+            <input id="auth-displayname" type="text" autocomplete="name" placeholder="e.g. Coach Brent" />
+          </label>
+          <label class="form-field">
+            <span id="auth-password-label">Password</span>
+            <input id="auth-password" type="password" autocomplete="current-password" placeholder="••••••••" required />
+          </label>
+          <label class="form-field hidden" id="auth-confirm-wrap">
+            <span>Confirm Password</span>
+            <input id="auth-confirm-password" type="password" autocomplete="new-password" placeholder="••••••••" />
+          </label>
+          <div class="field-error hidden" id="auth-error" role="alert"></div>
+          <button id="btn-auth-submit" type="submit" class="match-act-btn primary auth-submit-btn">
+            <span class="inline-spinner hidden" id="auth-submit-spinner" aria-hidden="true"></span>
+            <span id="auth-submit-text">Sign In</span>
+          </button>
+        </form>
+      </section>
+    </div>
+
+    <!-- Admin User & Room Management Console Modal (/admin or HUD Admin button) -->
+    <div class="modal-backdrop hidden" id="admin-modal-backdrop">
+      <section class="glass-card modal-card admin-modal" role="dialog" aria-modal="true" aria-label="Simulator Admin Console">
+        <div class="modal-header">
+          <div>
+            <h2>Simulator Admin Console</h2>
+            <p class="modal-sub">Manage user accounts, passwords, roles, and active 3v3 multiplayer rooms</p>
+          </div>
+          <button id="btn-admin-close" type="button" class="small-btn">Back to Sim (Esc)</button>
+        </div>
+
+        <div class="admin-tabs" role="tablist">
+          <button type="button" class="filter-chip active" role="tab" aria-selected="true" data-admin-tab="users">Users</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-admin-tab="rooms">Live Rooms</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-admin-tab="account">My Password</button>
+        </div>
+
+        <div class="admin-tab-panel" id="admin-tab-users">
+          <form id="admin-create-user-form" class="admin-create-form">
+            <input id="admin-new-username" type="text" placeholder="Username (e.g. driver1)" spellcheck="false" required />
+            <input id="admin-new-displayname" type="text" placeholder="Display Name" />
+            <input id="admin-new-password" type="password" placeholder="Password (min 6)" required />
+            <select id="admin-new-role" aria-label="Role">
+              <option value="player" selected>Player</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button id="btn-admin-create-user" type="submit" class="match-act-btn success">Add User</button>
+          </form>
+
+          <div class="admin-feedback hidden" id="admin-user-action-msg" role="status"></div>
+
+          <form id="admin-reset-pw-form" class="admin-reset-pw-bar hidden" novalidate>
+            <span class="admin-reset-pw-label" id="admin-reset-pw-label">Reset password for @user</span>
+            <input
+              id="admin-reset-pw-input"
+              type="password"
+              autocomplete="new-password"
+              placeholder="New password (min 6 chars)"
+              required
+            />
+            <button id="btn-admin-reset-pw-save" type="submit" class="small-btn accent-subtle">Save Password</button>
+            <button id="btn-admin-reset-pw-cancel" type="button" class="small-btn">Cancel</button>
+          </form>
+
+          <div class="admin-search-row">
+            <input id="admin-user-search" type="search" placeholder="Filter users by username, name, or role…" aria-label="Filter users" />
+          </div>
+
+          <div class="admin-loading hidden" id="admin-users-loading">
+            <span class="inline-spinner" aria-hidden="true"></span> Loading users…
+          </div>
+
+          <div class="admin-error hidden" id="admin-users-error" role="alert">
+            <span class="admin-error-text">Failed to load users.</span>
+            <button id="btn-admin-users-retry" type="button" class="small-btn">Retry</button>
+          </div>
+
+          <div class="admin-table-wrap">
+            <table class="admin-table">
+              <thead>
+                <tr>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Last Login</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody id="admin-users-tbody"></tbody>
+            </table>
+            <div class="admin-empty hidden" id="admin-users-empty">No matching users found.</div>
+          </div>
+        </div>
+
+        <div class="admin-tab-panel hidden" id="admin-tab-rooms">
+          <div class="admin-rooms-toolbar">
+            <span class="admin-rooms-meta" id="admin-rooms-meta">0 connected · 0 rooms</span>
+            <button id="btn-admin-rooms-refresh" type="button" class="small-btn">Refresh</button>
+          </div>
+          <div class="admin-rooms-list" id="admin-rooms-list"></div>
+          <div class="admin-empty hidden" id="admin-rooms-empty">No active multiplayer rooms right now.</div>
+        </div>
+
+        <div class="admin-tab-panel hidden" id="admin-tab-account">
+          <form id="admin-own-password-form" class="own-pw-form">
+            <label class="form-field">
+              <span>Current Password</span>
+              <input id="own-pw-current" type="password" autocomplete="current-password" required />
+            </label>
+            <label class="form-field">
+              <span>New Password (min 6 chars)</span>
+              <input id="own-pw-new" type="password" autocomplete="new-password" required />
+            </label>
+            <label class="form-field">
+              <span>Confirm New Password</span>
+              <input id="own-pw-confirm" type="password" autocomplete="new-password" required />
+            </label>
+            <div class="admin-feedback hidden" id="own-pw-msg" role="status"></div>
+            <button id="btn-own-pw-save" type="submit" class="match-act-btn primary">Update Password</button>
+          </form>
+        </div>
+      </section>
+    </div>
+
+    <!-- Session Mode & 3v3 Multiplayer Lobby / Room Modal (Hotkey L) -->
+    <div class="modal-backdrop hidden" id="mp-modal-backdrop">
+      <section class="glass-card modal-card mp-modal" role="dialog" aria-modal="true" aria-label="Session Mode & 3v3 Multiplayer">
+        <div class="modal-header">
+          <div>
+            <h2>Session Mode &amp; 3v3 Multiplayer</h2>
+            <p class="modal-sub">Play solo in your own isolated session, or team up 3v3 Blue vs Red on one field</p>
+          </div>
+          <button id="btn-mp-close" type="button" class="small-btn">Close (Esc)</button>
+        </div>
+
+        <div class="mp-mode-grid" role="group" aria-label="Play Mode">
+          <button type="button" class="mp-mode-card" data-mp-session-mode="solo">
+            <strong>Private Solo Session</strong>
+            <span>100% isolated per player · Drills, Match &amp; Custom Auto</span>
+          </button>
+          <button type="button" class="mp-mode-card" data-mp-session-mode="multiplayer">
+            <strong>3v3 Multiplayer Room</strong>
+            <span>Up to 3 Blue vs 3 Red bots · Shared Notes &amp; Live Score</span>
+          </button>
+          <button type="button" class="mp-mode-card" data-mp-session-mode="nt4">
+            <strong>WPILib NT4 Live</strong>
+            <span>Connect directly to Java robot code over NT4 (:5810)</span>
+          </button>
+        </div>
+
+        <div class="mp-server-banner" id="mp-server-banner">
+          <div class="mp-server-banner-top">
+            <span id="mp-server-status">Connect to Multiplayer Server</span>
+            <button id="btn-mp-connect" type="button" class="small-btn accent-subtle">Connect to Lobby</button>
+          </div>
+          <div class="mp-server-inputs">
+            <label class="form-field compact hidden" id="mp-custom-server-wrap">
+              <span>Multiplayer Server URL (optional for GitHub Pages)</span>
+              <input id="mp-custom-server-url" type="url" placeholder="https://your-sim-server.example.com" />
+            </label>
+            <label class="form-field compact hidden" id="mp-guest-name-wrap">
+              <span>Driver Name</span>
+              <input id="mp-guest-name" type="text" maxlength="24" placeholder="e.g. Team 9721 Driver" />
+            </label>
+          </div>
+        </div>
+
+        <div class="field-error hidden" id="mp-error" role="alert"></div>
+
+        <!-- Lobby View (Create / Join / Browse Rooms) -->
+        <div id="mp-lobby-view">
+          <div class="mp-lobby-actions">
+            <div class="mp-action-card">
+              <h3>Create Room</h3>
+              <input id="mp-create-name" type="text" maxlength="40" placeholder="Room name (e.g. 9721 Scrimmage)" />
+              <div class="mp-inline-row">
+                <select id="mp-create-side" class="match-select" aria-label="Preferred Side">
+                  <option value="blue" selected>Blue Alliance</option>
+                  <option value="red">Red Alliance</option>
+                  <option value="auto">Auto Balance</option>
+                  <option value="spectator">Spectator</option>
+                </select>
+                <button id="btn-mp-create-room" type="button" class="match-act-btn success" disabled>Create Room</button>
+              </div>
+            </div>
+
+            <div class="mp-action-card">
+              <h3>Join by Code</h3>
+              <input id="mp-join-code" type="text" maxlength="10" placeholder="6-char code (e.g. A7K9P2)" spellcheck="false" />
+              <div class="mp-inline-row">
+                <select id="mp-join-side" class="match-select" aria-label="Join Side">
+                  <option value="auto" selected>Auto Balance</option>
+                  <option value="blue">Blue Alliance</option>
+                  <option value="red">Red Alliance</option>
+                  <option value="spectator">Spectator</option>
+                </select>
+                <button id="btn-mp-join-room" type="button" class="match-act-btn primary" disabled>Join Room</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mp-rooms-section">
+            <div class="mp-rooms-head">
+              <span class="match-section-label">Active Multiplayer Rooms</span>
+              <button id="btn-mp-refresh-rooms" type="button" class="small-btn" disabled>Refresh</button>
+            </div>
+            <div class="mp-rooms-list" id="mp-rooms-list"></div>
+            <div class="admin-empty" id="mp-rooms-empty">No active rooms yet — create the first 3v3 room above!</div>
+          </div>
+        </div>
+
+        <!-- Active Room View (3v3 Blue vs Red Roster & Match Controls) -->
+        <div id="mp-room-view" class="hidden">
+          <div class="mp-room-header">
+            <div>
+              <h3 id="mp-room-title">Team 9721 Scrimmage</h3>
+              <span class="mp-room-code-line">Room Code: <code id="mp-room-code">------</code></span>
+            </div>
+            <div class="mp-room-header-actions">
+              <button id="btn-mp-copy-invite" type="button" class="small-btn accent-subtle">Copy Invite Link</button>
+              <button id="btn-mp-leave-room" type="button" class="small-btn danger-subtle">Leave Room</button>
+            </div>
+          </div>
+
+          <div class="mp-roster-grid">
+            <div class="mp-alliance-col blue">
+              <div class="mp-alliance-head">
+                <strong>Blue Alliance</strong>
+                <span class="mp-cap-badge blue" id="mp-blue-count">0/3</span>
+              </div>
+              <div class="mp-slots" id="mp-blue-slots"></div>
+              <button id="btn-mp-join-blue" type="button" class="match-act-btn primary">Join Blue</button>
+            </div>
+
+            <div class="mp-alliance-col red">
+              <div class="mp-alliance-head">
+                <strong>Red Alliance</strong>
+                <span class="mp-cap-badge red" id="mp-red-count">0/3</span>
+              </div>
+              <div class="mp-slots" id="mp-red-slots"></div>
+              <button id="btn-mp-join-red" type="button" class="match-act-btn danger">Join Red</button>
+            </div>
+          </div>
+
+          <div class="mp-spectators-bar">
+            <span id="mp-spectators-list">Spectators: none</span>
+            <button id="btn-mp-spectate" type="button" class="small-btn">Spectate</button>
+          </div>
+
+          <div class="mp-match-controls">
+            <button id="btn-mp-start-match" type="button" class="match-act-btn success">Start 3v3 Match (15s Auto + 2m Teleop)</button>
+            <button id="btn-mp-start-teleop" type="button" class="match-act-btn">Teleop Freeplay</button>
+            <button id="btn-mp-reset-match" type="button" class="match-act-btn danger">Reset Field</button>
+          </div>
         </div>
       </section>
     </div>
