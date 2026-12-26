@@ -277,6 +277,9 @@ docker compose up --build
 
 ## Documentation
 
+- **[`docs/CONNECTING_YOUR_CODE.md`](./docs/CONNECTING_YOUR_CODE.md)** — Step-by-step developer guide for connecting your own WPILib Java, Python (RobotPy), or C++ robot code to the 3D simulator (includes copy-paste drop-in `SimBridge` code, NT4 contract, and cloud/local connection tips).
+- **[`docs/AGENT_CAD_GENERATOR.md`](./docs/AGENT_CAD_GENERATOR.md)** — Ready-to-feed AI Agent prompt & technical spec to have any coding/CAD agent generate a verified, drop-in `.glb`/`.gltf` robot model (includes standalone zero-dependency validator).
+- **[`docs/HOSTING_GITHUB.md`](./docs/HOSTING_GITHUB.md)** — Free cloud hosting guide (GitHub Pages + Render Free + Upstash Redis for persistent accounts, PBs, keybinds, and 3v3 multiplayer).
 - **[`docs/AUTON_AND_SCORING.md`](./docs/AUTON_AND_SCORING.md)** — Complete guide to all 4 Drive Modes, 3 Speed Profiles, 4 built-in WPILib Autonomous routines, adding custom Java Auto routines, Match Scoring rules, and the extended NT4 contract.
 - **[`docs/TRAINING_GUIDE.md`](./docs/TRAINING_GUIDE.md)** — Student-friendly FRC Swerve Driver Training Guide covering all 6 built-in drills, medal targets, coaching cues, and a 30-minute team practice progression.
 - **[`BUILD_SPEC.md`](./BUILD_SPEC.md)** — Original architecture & executable build specification.
