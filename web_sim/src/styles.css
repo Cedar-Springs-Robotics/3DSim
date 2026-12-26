@@ -460,6 +460,28 @@ button:disabled {
   transform: none;
 }
 
+.admin-chip-row {
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.admin-chip {
+  pointer-events: auto;
+  padding: 5px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #e0f2fe;
+  background: rgba(14, 116, 144, 0.28);
+  border-color: rgba(56, 189, 248, 0.52);
+}
+
+.admin-chip:hover {
+  background: rgba(14, 116, 144, 0.44);
+  border-color: rgba(56, 189, 248, 0.8);
+}
+
 .action-strip #btn-minimap-toggle,
 .action-strip #btn-reset {
   grid-column: span 4;

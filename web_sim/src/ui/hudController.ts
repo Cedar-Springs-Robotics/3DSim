@@ -276,6 +276,8 @@ export class HudController {
   private accountBarEl!: HTMLElement;
   private accountUserEl!: HTMLElement;
   private openAdminBtnEl!: HTMLButtonElement;
+  private adminChipRowEl!: HTMLElement | null;
+  private adminChipBtnEl!: HTMLButtonElement | null;
   private openAccountBtnEl!: HTMLButtonElement;
   private signOutBtnEl!: HTMLButtonElement;
   private sessionModeBtns: HTMLButtonElement[] = [];
@@ -553,6 +555,8 @@ export class HudController {
     this.accountBarEl = document.getElementById('hud-account-bar')!;
     this.accountUserEl = document.getElementById('hud-account-user')!;
     this.openAdminBtnEl = document.getElementById('btn-open-admin') as HTMLButtonElement;
+    this.adminChipRowEl = document.getElementById('hud-admin-chip-row');
+    this.adminChipBtnEl = document.getElementById('btn-admin-chip') as HTMLButtonElement | null;
     this.openAccountBtnEl = document.getElementById('btn-open-account') as HTMLButtonElement;
     this.signOutBtnEl = document.getElementById('btn-sign-out') as HTMLButtonElement;
     this.sessionModeBtns = Array.from(
@@ -750,13 +754,17 @@ export class HudController {
   }
 
   public renderAccountBar(user: AuthUserSnapshot | null): void {
+    const isAdmin = user?.role === 'admin';
+    if (this.adminChipRowEl) {
+      this.adminChipRowEl.classList.toggle('hidden', !isAdmin);
+    }
     if (!user) {
       this.accountBarEl.classList.add('hidden');
       return;
     }
     this.accountBarEl.classList.remove('hidden');
     this.accountUserEl.textContent = `${user.displayName} (@${user.username})`;
-    this.openAdminBtnEl.classList.toggle('hidden', user.role !== 'admin');
+    this.openAdminBtnEl.classList.toggle('hidden', !isAdmin);
   }
 
   public openMultiplayerModal(prefillCode?: string): void {
@@ -1418,6 +1426,7 @@ export class HudController {
     this.mpPillLobbyBtnEl.addEventListener('click', () => this.openMultiplayerModal(), { signal });
 
     this.openAdminBtnEl.addEventListener('click', () => this.openAdminConsole('users'), { signal });
+    this.adminChipBtnEl?.addEventListener('click', () => this.openAdminConsole('users'), { signal });
     this.openAccountBtnEl.addEventListener('click', () => this.openAdminConsole('account'), { signal });
     this.signOutBtnEl.addEventListener(
       'click',
