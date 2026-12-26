@@ -184,6 +184,8 @@ export class HudController {
   private completeOverlayEl!: HTMLElement;
   private completeMedalBadgeEl!: HTMLElement;
   private completePbBadgeEl!: HTMLElement;
+  private completeWrBadgeEl!: HTMLElement;
+  private lastCompletedRun: { scenarioId: string; totalSec: number; isNewPb: boolean } | null = null;
   private completeTitleEl!: HTMLElement;
   private completeFinalTimeEl!: HTMLElement;
   private completeRawTimeEl!: HTMLElement;
@@ -422,6 +424,7 @@ export class HudController {
     this.completeOverlayEl = document.getElementById('training-complete-overlay')!;
     this.completeMedalBadgeEl = document.getElementById('complete-medal-badge')!;
     this.completePbBadgeEl = document.getElementById('complete-pb-badge')!;
+    this.completeWrBadgeEl = document.getElementById('complete-wr-badge')!;
     this.completeTitleEl = document.getElementById('complete-title')!;
     this.completeFinalTimeEl = document.getElementById('complete-final-time')!;
     this.completeRawTimeEl = document.getElementById('complete-raw-time')!;
@@ -2045,6 +2048,7 @@ export class HudController {
     try {
       this.leaderboardData = await authClient.fetchLeaderboard();
       this.renderLeaderboardTable();
+      this.updateCompletionWrBadge();
       if (this.trainingDrawerOpen) {
         this.renderTrainingDrawer(this.engine.getScenarioState(), true);
       }
@@ -2341,11 +2345,17 @@ export class HudController {
       const compKey = `${training.id}|${training.totalSec.toFixed(3)}|${training.medal}`;
       if (compKey !== this.lastCompletedKey) {
         this.lastCompletedKey = compKey;
+        this.lastCompletedRun = {
+          scenarioId: training.id,
+          totalSec: training.totalSec,
+          isNewPb: training.isNewPersonalBest,
+        };
         const medalLabel =
           training.medal === 'none' ? 'DRILL COMPLETE' : `${this.medalDisplayText(training.medal)} MEDAL`;
         this.completeMedalBadgeEl.textContent = medalLabel;
         this.completeMedalBadgeEl.className = `medal-badge ${training.medal}`;
         this.completePbBadgeEl.classList.toggle('hidden', !training.isNewPersonalBest);
+        this.updateCompletionWrBadge();
         this.completeTitleEl.textContent = training.title;
         this.completeFinalTimeEl.textContent = `${training.totalSec.toFixed(2)}s`;
         this.completeRawTimeEl.textContent = `${training.elapsedSec.toFixed(2)}s`;
@@ -2354,11 +2364,38 @@ export class HudController {
       }
     } else {
       this.lastCompletedKey = '';
+      this.lastCompletedRun = null;
+      this.completeWrBadgeEl.classList.add('hidden');
     }
 
     if (this.trainingDrawerOpen) {
       this.renderTrainingDrawer(training);
     }
+  }
+
+  private updateCompletionWrBadge(): void {
+    const run = this.lastCompletedRun;
+    const currentUserId = this.sessionOptions?.authClient.getUser()?.id ?? null;
+    const serverConnected =
+      (this.sessionOptions?.isServerEnabled() ?? false) &&
+      Boolean(this.sessionOptions?.authClient) &&
+      (!this.sessionOptions?.authClient.isAuthEnabled() || Boolean(currentUserId));
+
+    if (!run || !serverConnected || !this.leaderboardData) {
+      this.completeWrBadgeEl.classList.add('hidden');
+      return;
+    }
+
+    const top = this.leaderboardData.scenarios?.[run.scenarioId]?.[0] ?? null;
+    const beatExisting = top ? run.totalSec < top.bestTimeSec - 1e-4 : run.isNewPb;
+    const confirmedTopAfterSync = Boolean(
+      top &&
+        run.isNewPb &&
+        currentUserId &&
+        top.userId === currentUserId &&
+        Math.abs(top.bestTimeSec - run.totalSec) < 0.015,
+    );
+    this.completeWrBadgeEl.classList.toggle('hidden', !(beatExisting || confirmedTopAfterSync));
   }
 
   private renderMultiplayerHud(snap: SimStateSnapshot): void {

@@ -1166,6 +1166,18 @@ button:disabled {
   color: #bbf7d0;
 }
 
+.wr-new-badge {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.28);
+  border: 1px solid #c084fc;
+  color: #f3e8ff;
+  box-shadow: 0 0 14px rgba(192, 132, 252, 0.32);
+}
+
 .training-complete-card h2 {
   font-size: 20px;
   font-weight: 800;

@@ -299,6 +299,7 @@ async function bootstrap(): Promise<void> {
         hud?.syncGamepadModalFromInput();
         hud?.refreshControlBindingHints();
         hud?.forceRefreshTrainingDrawer();
+        hud?.refreshTeamLeaderboard();
       } catch (err) {
         console.warn('[sim3d] Failed to hydrate user profile:', err);
       }
