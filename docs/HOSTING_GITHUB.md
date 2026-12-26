@@ -18,7 +18,9 @@
 
 When served by `sim_server` with `AUTH_ENABLED=true` (the default in `docker-compose.yml` and `sim_server/Dockerfile`):
 
-- **Password Storage**: Per-user random salt + Node.js native `scrypt` hashing (`timingSafeEqual` verification), stored in `${SIM_DATA_DIR}/users.json` (mounted to Docker volume `sim-data:/app/data`).
+- **Password & Session Storage**:
+  - **Local Disk (default)**: Per-user random salt + Node.js native `scrypt` hashing (`timingSafeEqual` verification), stored atomically in `${SIM_DATA_DIR}/users.json` and `${SIM_DATA_DIR}/sessions.json` (mounted to Docker volume `sim-data:/app/data`).
+  - **Optional Upstash Redis (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`)**: Automatically hydrates users and active sessions on startup, replicates every auth/admin write to Upstash Redis so accounts survive ephemeral container restarts (e.g. Render Free), and enables distributed sliding-window login rate limiting (`@upstash/ratelimit`) with graceful local fallback. Also supports `KV_REST_API_URL` / `KV_REST_API_TOKEN` fallback via `Redis.fromEnv()`.
 - **First-Time Setup**:
   - **Option A (Browser Setup)**: Leave `ADMIN_PASSWORD` empty on first start. The first visitor sees a **First-Time Admin Setup** screen to create the initial admin account, after which the setup endpoint permanently locks (`403`).
   - **Option B (Env Bootstrap)**: Set `ADMIN_USERNAME` and `ADMIN_PASSWORD` in your host runtime `.env` (never commit `.env` to git!).
@@ -48,18 +50,23 @@ GitHub Pages hosts static builds of `web_sim` for free directly from this reposi
   ```
 - Add it as a GitHub Repository Variable named `VITE_STATIC_ACCESS_HASH` (**Settings → Secrets and variables → Actions → Variables**). Note: client-side passcode hashing is lightweight deterrence only; for true server-enforced user/pass accounts + `/admin` + 3v3 Multiplayer, pair with `sim_server` below.
 
-### Option 2: GitHub Pages + Free-Tier `sim_server` (Full Auth + `/admin` + 3v3 Multiplayer — $0/month)
+### Option 2: GitHub Pages + Free Render Blueprint (`render.yaml`) + Upstash Redis (Full Auth + `/admin` + 3v3 Multiplayer — $0/month)
 
-GitHub Pages is static-only (no persistent WebSockets or server-side user DB), so for **real server-side user/pass auth, `/admin`, and 3v3 Multiplayer**, run the tiny `sim_server/Dockerfile` container (~60 MB Node 20 Alpine, <100 MB RAM) on any free container workload (e.g. Render Free Web Service, Fly.io, Koyeb, Railway, or your own Docker host):
+GitHub Pages is static-only (no persistent WebSockets or server-side user DB), so for **real server-side user/pass auth, `/admin`, and 3v3 Multiplayer**, deploy the included `render.yaml` Blueprint (which builds the tiny ~60 MB `sim_server/Dockerfile` container on Render Free) paired with a free **Upstash Redis** database (so users & sessions survive Render Free's ephemeral disk restarts):
 
-1. Deploy `sim_server/Dockerfile` with environment variables:
-   - `AUTH_ENABLED=true`
-   - `ADMIN_USERNAME=admin`
-   - `ADMIN_PASSWORD=<strong-password>` *(or omit to use the First-Time Setup screen)*
-   - `CORS_ALLOWED_ORIGINS=https://<your-org>.github.io` *(only needed if connecting from GitHub Pages; not needed if serving directly from `sim_server`)*
-2. Either:
-   - Access the app directly at your `sim_server` URL (it serves the 3D simulator, `/admin`, `/api/*`, and `/ws/multiplayer` on a single port), **OR**
-   - Set GitHub Repository Variable `VITE_SIM_SERVER_URL=https://<your-sim-server-url>` and re-run the GitHub Pages workflow so the GitHub Pages site connects to your `sim_server` for Auth, Admin, and 3v3 Multiplayer!
+1. **Create a Free Upstash Redis Database** at [console.upstash.com](https://console.upstash.com/) and copy its **REST URL** (`UPSTASH_REDIS_REST_URL`) and **REST Token** (`UPSTASH_REDIS_REST_TOKEN`).
+2. **1-Click Deploy with Render Blueprint (`render.yaml`)**:
+   - In the [Render Dashboard](https://dashboard.render.com/), click **New + → Blueprint**, connect this GitHub repository, and Render automatically reads `/render.yaml` (`plan: free`, `healthCheckPath: /healthz`, `AUTH_ENABLED=true`, `DEFAULT_SESSION_MODE=solo`, `CORS_ALLOWED_ORIGINS=https://cedar-springs-robotics.github.io`, `ADMIN_USERNAME=admin`).
+   - When prompted for the three `sync: false` secret environment variables, paste:
+     - `ADMIN_PASSWORD` *(strong initial admin password — never commit to git!)*
+     - `UPSTASH_REDIS_REST_URL` *(from Upstash Console)*
+     - `UPSTASH_REDIS_REST_TOKEN` *(from Upstash Console)*
+   - *(Optional: customize `UPSTASH_REDIS_KEY_PREFIX`, default `frc_sim`, if sharing one Upstash database across multiple environments.)*
+3. **Connect Your Users** (pick either):
+   - Access the app directly at your Render URL `https://<your-service>.onrender.com` (it serves the 3D simulator, `/admin`, `/api/*`, and `/ws/multiplayer` on a single port), **OR**
+   - Set GitHub Repository Variable `VITE_SIM_SERVER_URL=https://<your-service>.onrender.com` (**Settings → Secrets and variables → Actions → Variables**) and re-run the GitHub Pages workflow so the GitHub Pages site connects to your Render `sim_server` for Auth, Admin, and 3v3 Multiplayer!
+
+*(You can also deploy `sim_server/Dockerfile` on Fly.io, Koyeb, Railway, or any Docker host with the same environment variables.)*
 
 ### Option 3: Local / Self-Hosted Docker Compose
 

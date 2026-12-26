@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import { AuthError, SESSION_TTL_MS, UserStore } from './auth.js';
+import type { LoginRateLimiter, RedisKvStore } from './lib/redis.js';
 import { MAX_BOTS_PER_ALLIANCE, RoomError, RoomManager } from './rooms.js';
 import type {
   ClientToServerMessage,
@@ -46,6 +47,9 @@ export interface SimServerOptions {
   corsAllowedOrigins?: string[];
   defaultSessionMode?: 'solo' | 'multiplayer' | 'nt4';
   tickIntervalMs?: number;
+  redis?: RedisKvStore | null;
+  redisKeyPrefix?: string;
+  loginRateLimiter?: LoginRateLimiter | null;
 }
 
 interface ConnectedWsClient {
@@ -158,8 +162,10 @@ export class SimServer {
   public readonly auth: UserStore;
   public readonly rooms: RoomManager;
   public readonly httpServer: http.Server;
+  public readonly storageBackend: 'upstash-redis+disk' | 'disk';
   private readonly wss: WebSocketServer;
   private readonly nt4ProxyWss: WebSocketServer;
+  private readonly loginRateLimiter: LoginRateLimiter | null;
   private readonly host: string;
   private readonly port: number;
   private readonly authEnabled: boolean;
@@ -192,7 +198,11 @@ export class SimServer {
       dataDir: options.dataDir,
       adminUsername: options.adminUsername,
       adminPassword: options.adminPassword,
+      redis: options.redis ?? null,
+      keyPrefix: options.redisKeyPrefix,
     });
+    this.storageBackend = this.auth.isRemoteStorageEnabled() ? 'upstash-redis+disk' : 'disk';
+    this.loginRateLimiter = options.loginRateLimiter ?? null;
     this.rooms = new RoomManager();
 
     this.httpServer = http.createServer((req, res) => {
@@ -218,6 +228,8 @@ export class SimServer {
   }
 
   public async start(): Promise<{ host: string; port: number }> {
+    await this.auth.hydrateFromRedis();
+
     await new Promise<void>((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.httpServer.listen(this.port, this.host, () => {
@@ -261,6 +273,7 @@ export class SimServer {
     await new Promise<void>((resolve) => {
       this.httpServer.close(() => resolve());
     });
+    await this.auth.flushRemoteWrites();
   }
 
   private setSecurityHeaders(res: ServerResponse, req: IncomingMessage, isApi: boolean): void {
@@ -427,8 +440,28 @@ export class SimServer {
       if (this.auth.needsSetup()) {
         throw new AuthError(409, 'SETUP_REQUIRED', 'Create the initial administrator account first.');
       }
+      const clientIp = getClientIp(req);
+      if (this.loginRateLimiter) {
+        let allowed = true;
+        try {
+          const limitResult = await this.loginRateLimiter.limit(clientIp);
+          allowed = limitResult.success;
+        } catch (err) {
+          console.error(
+            '[sim_server] Distributed login rate-limit check failed; falling back to local limiter:',
+            err,
+          );
+        }
+        if (!allowed) {
+          throw new AuthError(
+            429,
+            'RATE_LIMITED',
+            'Too many login attempts. Please wait a few minutes and try again.',
+          );
+        }
+      }
       const body = await readJsonBody(req);
-      const { user, session } = this.auth.login(body.username, body.password, getClientIp(req));
+      const { user, session } = this.auth.login(body.username, body.password, clientIp);
       this.setSessionCookie(res, req, session.token);
       this.sendJson(res, req, 200, { user, token: session.token });
       return;

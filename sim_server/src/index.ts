@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createLoginRateLimiter, getRedis, getUpstashKeyPrefix } from './lib/redis.js';
 import { SimServer } from './server.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -27,6 +28,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
   process.exit(1);
 }
 
+const redis = getRedis();
+const redisKeyPrefix = getUpstashKeyPrefix();
+const loginRateLimiter = redis ? createLoginRateLimiter(redis, { prefix: redisKeyPrefix }) : null;
+
 const server = new SimServer({
   host,
   port,
@@ -38,6 +43,9 @@ const server = new SimServer({
   nt4UpstreamUrl,
   corsAllowedOrigins,
   defaultSessionMode,
+  redis,
+  redisKeyPrefix,
+  loginRateLimiter,
 });
 
 server
@@ -48,8 +56,9 @@ server
         ? 'first-run setup required'
         : `${server.auth.countUsers()} user(s) loaded`
       : 'auth disabled (guest mode)';
+    const rateLimitState = loginRateLimiter ? 'upstash+memory' : 'memory';
     console.log(
-      `[sim_server] Listening on http://${bound.host}:${bound.port} (${setupState}, defaultMode=${defaultSessionMode})`,
+      `[sim_server] Listening on http://${bound.host}:${bound.port} (${setupState}, storage=${server.storageBackend}, ratelimit=${rateLimitState}, defaultMode=${defaultSessionMode})`,
     );
   })
   .catch((err) => {

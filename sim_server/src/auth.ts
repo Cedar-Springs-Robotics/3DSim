@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { SessionInfo, UserPublic, UserRecord, UserRole } from './types.js';
+import type { RedisKvStore } from './lib/redis.js';
+import type { SessionInfo, UserPublic, UserRole, UserRecord } from './types.js';
 
 export const USERNAME_REGEX = /^[a-zA-Z0-9._-]{2,32}$/;
 export const MIN_PASSWORD_LENGTH = 6;
@@ -28,6 +29,8 @@ export interface AuthStoreOptions {
   adminPassword?: string;
   maxLoginFailures?: number;
   rateLimitWindowMs?: number;
+  redis?: RedisKvStore | null;
+  keyPrefix?: string;
 }
 
 export class AuthError extends Error {
@@ -108,55 +111,249 @@ export function validatePassword(raw: unknown): string {
 export class UserStore {
   private readonly usersFilePath: string;
   private readonly sessionsFilePath: string;
+  private readonly redis: RedisKvStore | null;
+  private readonly keyPrefix: string;
+  private readonly adminUsername?: string;
+  private readonly adminPassword?: string;
   private users = new Map<string, UserRecord>(); // key = user.id
   private sessions = new Map<string, SessionInfo>(); // key = token
   private loginFailures = new Map<string, RateLimitEntry>();
   private readonly maxLoginFailures: number;
   private readonly rateLimitWindowMs: number;
+  private usersRemoteWriteChain: Promise<void> = Promise.resolve();
+  private sessionsRemoteWriteChain: Promise<void> = Promise.resolve();
 
   constructor(options: AuthStoreOptions) {
     fs.mkdirSync(options.dataDir, { recursive: true });
     this.usersFilePath = path.join(options.dataDir, 'users.json');
     this.sessionsFilePath = path.join(options.dataDir, 'sessions.json');
+    this.redis = options.redis ?? null;
+    const rawPrefix = (options.keyPrefix ?? process.env.UPSTASH_REDIS_KEY_PREFIX ?? 'frc_sim').trim();
+    this.keyPrefix = rawPrefix.length > 0 ? rawPrefix : 'frc_sim';
+    this.adminUsername = options.adminUsername;
+    this.adminPassword = options.adminPassword;
     this.maxLoginFailures = options.maxLoginFailures ?? 10;
     this.rateLimitWindowMs = options.rateLimitWindowMs ?? 15 * 60 * 1000;
 
     this.loadFromDisk();
     this.loadSessionsFromDisk();
 
-    if (this.users.size === 0 && options.adminPassword && options.adminPassword.trim().length > 0) {
-      const username = sanitizeUsername(options.adminUsername || 'admin');
-      const password = validatePassword(options.adminPassword);
+    // When Upstash Redis is configured, defer initial admin seeding until
+    // hydrateFromRedis() has checked remote storage so an ephemeral empty disk
+    // never overwrites existing remote users.
+    if (!this.redis) {
+      this.seedAdminFromEnvIfEmpty();
+    }
+  }
+
+  private get usersRedisKey(): string {
+    return `${this.keyPrefix}:users:v1`;
+  }
+
+  private get sessionsRedisKey(): string {
+    return `${this.keyPrefix}:sessions:v1`;
+  }
+
+  public isRemoteStorageEnabled(): boolean {
+    return this.redis !== null;
+  }
+
+  private seedAdminFromEnvIfEmpty(): void {
+    if (this.users.size === 0 && this.adminPassword && this.adminPassword.trim().length > 0) {
+      const username = sanitizeUsername(this.adminUsername || 'admin');
+      const password = validatePassword(this.adminPassword);
       this.createUserInternal(username, 'Admin', password, 'admin');
     }
+  }
+
+  private parseUsersPayload(raw: unknown): UserRecord[] {
+    if (!raw) return [];
+    let parsed: Partial<PersistedUsersFile> | null = null;
+    if (typeof raw === 'string') {
+      parsed = JSON.parse(raw) as Partial<PersistedUsersFile>;
+    } else if (typeof raw === 'object') {
+      parsed = raw as Partial<PersistedUsersFile>;
+    }
+    if (!parsed || !Array.isArray(parsed.users)) return [];
+    const out: UserRecord[] = [];
+    for (const rec of parsed.users) {
+      if (
+        rec &&
+        typeof rec.id === 'string' &&
+        typeof rec.username === 'string' &&
+        typeof rec.passwordSalt === 'string' &&
+        typeof rec.passwordHash === 'string'
+      ) {
+        out.push({
+          id: rec.id,
+          username: rec.username.toLowerCase(),
+          displayName: typeof rec.displayName === 'string' ? rec.displayName : rec.username,
+          role: rec.role === 'admin' ? 'admin' : 'player',
+          enabled: rec.enabled !== false,
+          passwordSalt: rec.passwordSalt,
+          passwordHash: rec.passwordHash,
+          createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
+          lastLoginAt: typeof rec.lastLoginAt === 'string' ? rec.lastLoginAt : null,
+        });
+      }
+    }
+    return out;
+  }
+
+  private parseSessionsPayload(raw: unknown): { valid: SessionInfo[]; pruned: boolean } {
+    if (!raw) return { valid: [], pruned: false };
+    let parsed: Partial<PersistedSessionsFile> | null = null;
+    if (typeof raw === 'string') {
+      parsed = JSON.parse(raw) as Partial<PersistedSessionsFile>;
+    } else if (typeof raw === 'object') {
+      parsed = raw as Partial<PersistedSessionsFile>;
+    }
+    if (!parsed || !Array.isArray(parsed.sessions)) return { valid: [], pruned: false };
+    const nowMs = Date.now();
+    const valid: SessionInfo[] = [];
+    let pruned = false;
+    for (const s of parsed.sessions) {
+      if (
+        s &&
+        typeof s.token === 'string' &&
+        s.token.length >= 16 &&
+        typeof s.userId === 'string' &&
+        typeof s.expiresAtMs === 'number' &&
+        s.expiresAtMs > nowMs
+      ) {
+        const user = this.users.get(s.userId);
+        if (user && user.enabled) {
+          valid.push({
+            token: s.token,
+            userId: s.userId,
+            createdAtMs: typeof s.createdAtMs === 'number' ? s.createdAtMs : nowMs,
+            expiresAtMs: s.expiresAtMs,
+          });
+          continue;
+        }
+      }
+      pruned = true;
+    }
+    return { valid, pruned };
+  }
+
+  private enqueueRemoteWrite(kind: 'users' | 'sessions', key: string, payload: unknown): void {
+    if (!this.redis) return;
+    const redis = this.redis;
+    const run = async () => {
+      try {
+        await redis.set(key, payload);
+      } catch (err) {
+        console.error(`[auth] Failed to persist ${kind} to Upstash Redis:`, err);
+      }
+    };
+    if (kind === 'users') {
+      this.usersRemoteWriteChain = this.usersRemoteWriteChain.then(run);
+    } else {
+      this.sessionsRemoteWriteChain = this.sessionsRemoteWriteChain.then(run);
+    }
+  }
+
+  public async flushRemoteWrites(): Promise<void> {
+    await Promise.all([this.usersRemoteWriteChain, this.sessionsRemoteWriteChain]);
+  }
+
+  /**
+   * Hydrates users and active sessions from Upstash Redis when configured.
+   * Safe to call unconditionally on startup (no-op in local-disk-only mode).
+   */
+  public async hydrateFromRedis(): Promise<void> {
+    if (!this.redis) return;
+
+    let remoteUsersLoaded = false;
+    let remoteUsers: UserRecord[] = [];
+    try {
+      const rawUsers = await this.redis.get<PersistedUsersFile | string>(this.usersRedisKey);
+      if (rawUsers !== null && rawUsers !== undefined) {
+        remoteUsers = this.parseUsersPayload(rawUsers);
+        remoteUsersLoaded = remoteUsers.length > 0;
+      }
+    } catch (err) {
+      console.error('[auth] Failed to hydrate users from Upstash Redis; using local disk fallback:', err);
+    }
+
+    if (remoteUsersLoaded) {
+      const merged = new Map<string, UserRecord>();
+      const seenUsernames = new Set<string>();
+      for (const rec of remoteUsers) {
+        merged.set(rec.id, rec);
+        seenUsernames.add(rec.username);
+      }
+      let addedLocalUsers = false;
+      for (const localRec of this.users.values()) {
+        if (!merged.has(localRec.id) && !seenUsernames.has(localRec.username)) {
+          merged.set(localRec.id, localRec);
+          seenUsernames.add(localRec.username);
+          addedLocalUsers = true;
+        }
+      }
+      this.users = merged;
+      this.saveToDisk(addedLocalUsers);
+    } else if (this.users.size > 0) {
+      // Local disk has users while remote is empty — push initial snapshot to Redis.
+      this.saveToDisk(true);
+    } else {
+      // Both remote and local are empty — seed initial admin from env if provided.
+      this.seedAdminFromEnvIfEmpty();
+    }
+
+    let remoteSessionsLoaded = false;
+    let remotePruned = false;
+    let remoteSessions: SessionInfo[] = [];
+    try {
+      const rawSessions = await this.redis.get<PersistedSessionsFile | string>(this.sessionsRedisKey);
+      if (rawSessions !== null && rawSessions !== undefined) {
+        const parsed = this.parseSessionsPayload(rawSessions);
+        remoteSessions = parsed.valid;
+        remotePruned = parsed.pruned;
+        remoteSessionsLoaded = true;
+      }
+    } catch (err) {
+      console.error('[auth] Failed to hydrate sessions from Upstash Redis; using local disk fallback:', err);
+    }
+
+    const nowMs = Date.now();
+    let localSessionPruned = false;
+    for (const [token, session] of this.sessions.entries()) {
+      const user = this.users.get(session.userId);
+      if (session.expiresAtMs <= nowMs || !user || !user.enabled) {
+        this.sessions.delete(token);
+        localSessionPruned = true;
+      }
+    }
+
+    if (remoteSessionsLoaded) {
+      let addedLocalSessions = false;
+      const mergedSessions = new Map<string, SessionInfo>();
+      for (const s of remoteSessions) {
+        mergedSessions.set(s.token, s);
+      }
+      for (const [token, s] of this.sessions.entries()) {
+        if (!mergedSessions.has(token)) {
+          mergedSessions.set(token, s);
+          addedLocalSessions = true;
+        }
+      }
+      this.sessions = mergedSessions;
+      this.saveSessionsToDisk(remotePruned || addedLocalSessions);
+    } else if (this.sessions.size > 0 || localSessionPruned) {
+      this.saveSessionsToDisk(this.sessions.size > 0);
+    }
+
+    await this.flushRemoteWrites();
   }
 
   private loadFromDisk(): void {
     if (!fs.existsSync(this.usersFilePath)) return;
     try {
       const raw = fs.readFileSync(this.usersFilePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedUsersFile>;
-      if (!Array.isArray(parsed.users)) return;
-      for (const rec of parsed.users) {
-        if (
-          rec &&
-          typeof rec.id === 'string' &&
-          typeof rec.username === 'string' &&
-          typeof rec.passwordSalt === 'string' &&
-          typeof rec.passwordHash === 'string'
-        ) {
-          this.users.set(rec.id, {
-            id: rec.id,
-            username: rec.username.toLowerCase(),
-            displayName: typeof rec.displayName === 'string' ? rec.displayName : rec.username,
-            role: rec.role === 'admin' ? 'admin' : 'player',
-            enabled: rec.enabled !== false,
-            passwordSalt: rec.passwordSalt,
-            passwordHash: rec.passwordHash,
-            createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
-            lastLoginAt: typeof rec.lastLoginAt === 'string' ? rec.lastLoginAt : null,
-          });
-        }
+      for (const rec of this.parseUsersPayload(raw)) {
+        this.users.set(rec.id, rec);
       }
     } catch (err) {
       console.error('[auth] Failed to load users.json:', err);
@@ -164,7 +361,7 @@ export class UserStore {
     }
   }
 
-  private saveToDisk(): void {
+  private saveToDisk(syncRemote = true): void {
     const payload: PersistedUsersFile = {
       version: 1,
       users: Array.from(this.users.values()),
@@ -172,47 +369,29 @@ export class UserStore {
     const tmpPath = `${this.usersFilePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
     fs.renameSync(tmpPath, this.usersFilePath);
+    if (syncRemote) {
+      this.enqueueRemoteWrite('users', this.usersRedisKey, payload);
+    }
   }
 
   private loadSessionsFromDisk(): void {
     if (!fs.existsSync(this.sessionsFilePath)) return;
     try {
       const raw = fs.readFileSync(this.sessionsFilePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedSessionsFile>;
-      if (!Array.isArray(parsed.sessions)) return;
-      const nowMs = Date.now();
-      let pruned = false;
-      for (const s of parsed.sessions) {
-        if (
-          s &&
-          typeof s.token === 'string' &&
-          s.token.length >= 16 &&
-          typeof s.userId === 'string' &&
-          typeof s.expiresAtMs === 'number' &&
-          s.expiresAtMs > nowMs
-        ) {
-          const user = this.users.get(s.userId);
-          if (user && user.enabled) {
-            this.sessions.set(s.token, {
-              token: s.token,
-              userId: s.userId,
-              createdAtMs: typeof s.createdAtMs === 'number' ? s.createdAtMs : nowMs,
-              expiresAtMs: s.expiresAtMs,
-            });
-            continue;
-          }
-        }
-        pruned = true;
+      const { valid, pruned } = this.parseSessionsPayload(raw);
+      for (const s of valid) {
+        this.sessions.set(s.token, s);
       }
       if (pruned) {
-        this.saveSessionsToDisk();
+        // Never overwrite remote Redis during constructor disk load before hydration.
+        this.saveSessionsToDisk(false);
       }
     } catch (err) {
       console.warn('[auth] Could not load sessions.json; starting with clean session store:', err);
     }
   }
 
-  private saveSessionsToDisk(): void {
+  private saveSessionsToDisk(syncRemote = true): void {
     const nowMs = Date.now();
     const active: SessionInfo[] = [];
     for (const [token, session] of this.sessions.entries()) {
@@ -229,6 +408,9 @@ export class UserStore {
     const tmpPath = `${this.sessionsFilePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(payload), { mode: 0o600 });
     fs.renameSync(tmpPath, this.sessionsFilePath);
+    if (syncRemote) {
+      this.enqueueRemoteWrite('sessions', this.sessionsRedisKey, payload);
+    }
   }
 
   public needsSetup(): boolean {
