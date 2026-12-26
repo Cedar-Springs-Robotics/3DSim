@@ -913,6 +913,59 @@ button:disabled {
   color: #fde68a;
 }
 
+.scenario-wr-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.52);
+}
+
+.scenario-wr-row.has-record {
+  border-color: rgba(56, 189, 248, 0.32);
+  background: rgba(14, 116, 144, 0.16);
+}
+
+.scenario-wr-row.is-self {
+  border-color: rgba(250, 204, 21, 0.42);
+  background: rgba(202, 138, 4, 0.16);
+}
+
+.scenario-wr-label {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.scenario-wr-row.is-self .scenario-wr-label {
+  color: #fde047;
+}
+
+.scenario-wr-row.unclaimed .scenario-wr-label {
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.scenario-wr-holder {
+  color: #e2e8f0;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.scenario-wr-row.unclaimed .scenario-wr-holder {
+  color: #64748b;
+  font-weight: 500;
+}
+
 /* Training Drawer Filter Toolbar & Empty State */
 .training-toolbar {
   display: flex;

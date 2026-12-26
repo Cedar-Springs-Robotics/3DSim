@@ -150,7 +150,6 @@ export class HudController {
   private trainingTabBtns: HTMLButtonElement[] = [];
   private trainingDrillsViewEl!: HTMLElement;
   private trainingLeaderboardViewEl!: HTMLElement;
-  private trainingDrawerTab: TrainingDrawerTab = 'drills';
   private leaderboardDrillSelectEl!: HTMLSelectElement;
   private leaderboardRefreshBtnEl!: HTMLButtonElement;
   private leaderboardLoadingEl!: HTMLElement;
@@ -733,6 +732,15 @@ export class HudController {
 
   public forceRefreshTrainingDrawer(): void {
     this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+  }
+
+  public refreshTeamLeaderboard(): void {
+    void this.loadTeamLeaderboard();
+  }
+
+  public clearTeamLeaderboardCache(): void {
+    this.leaderboardData = null;
+    this.lastDrawerRenderKey = '';
   }
 
   public openAutonBuilder(open: boolean): void {
@@ -1679,9 +1687,7 @@ export class HudController {
       this.restoreFocusOnDrawerClose = isKeyboardFocused(activeEl);
       this.engine.input.clearPressedKeys();
       this.renderTrainingDrawer(this.engine.getScenarioState(), true);
-      if (this.trainingDrawerTab === 'leaderboard') {
-        void this.loadTeamLeaderboard();
-      }
+      void this.loadTeamLeaderboard();
       const closeBtn = document.getElementById('btn-training-drawer-close') as HTMLButtonElement | null;
       closeBtn?.focus();
     } else if (!open && wasOpen) {
@@ -2009,7 +2015,6 @@ export class HudController {
   }
 
   private selectTrainingDrawerTab(tab: TrainingDrawerTab): void {
-    this.trainingDrawerTab = tab;
     for (const btn of this.trainingTabBtns) {
       const active = btn.dataset.trainingTab === tab;
       btn.classList.toggle('active', active);
@@ -2040,6 +2045,9 @@ export class HudController {
     try {
       this.leaderboardData = await authClient.fetchLeaderboard();
       this.renderLeaderboardTable();
+      if (this.trainingDrawerOpen) {
+        this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+      }
     } catch (err) {
       const msg =
         err instanceof ApiRequestError ? err.message : 'Could not load team leaderboard.';
@@ -2169,9 +2177,21 @@ export class HudController {
   }
 
   private renderTrainingDrawer(training: TrainingStateSnapshot, force = false): void {
-    const key = `${training.id}|${this.trainingFilter}|${JSON.stringify(training.personalBests)}`;
+    const wrKey = this.leaderboardData
+      ? TRAINING_SCENARIOS.map((d) => {
+          const top = this.leaderboardData?.scenarios?.[d.id]?.[0];
+          return top ? `${d.id}:${top.userId}:${top.bestTimeSec}` : `${d.id}:-`;
+        }).join(',')
+      : 'none';
+    const key = `${training.id}|${this.trainingFilter}|${JSON.stringify(training.personalBests)}|${wrKey}`;
     if (!force && key === this.lastDrawerRenderKey) return;
     this.lastDrawerRenderKey = key;
+
+    const currentUserId = this.sessionOptions?.authClient.getUser()?.id ?? null;
+    const serverConnected =
+      (this.sessionOptions?.isServerEnabled() ?? false) &&
+      Boolean(this.sessionOptions?.authClient) &&
+      (!this.sessionOptions?.authClient.isAuthEnabled() || Boolean(currentUserId));
 
     // Update medal summary and Clear PBs button visibility
     const pbRecords = Object.values(training.personalBests).filter(Boolean);
@@ -2187,6 +2207,7 @@ export class HudController {
     this.trainingEmptyEl.classList.toggle('hidden', filtered.length > 0);
     for (const def of filtered) {
       const pb = training.personalBests[def.id];
+      const wr = this.leaderboardData?.scenarios?.[def.id]?.[0] ?? null;
       const isActive = training.id === def.id;
       const card = document.createElement('article');
       card.className = `scenario-card${isActive ? ' active' : ''}`;
@@ -2220,6 +2241,29 @@ export class HudController {
         : 'No PB yet';
       meta.append(medalsSpan, pbSpan);
 
+      let wrRow: HTMLDivElement | null = null;
+      if (serverConnected) {
+        wrRow = document.createElement('div');
+        const isSelfWr = Boolean(wr && currentUserId && wr.userId === currentUserId);
+        wrRow.className = `scenario-wr-row${wr ? (isSelfWr ? ' is-self' : ' has-record') : ' unclaimed'}`;
+
+        const wrLeft = document.createElement('span');
+        wrLeft.className = 'scenario-wr-label';
+        wrLeft.textContent = wr ? `WR: ${wr.bestTimeSec.toFixed(2)}s` : 'WR: Unclaimed';
+
+        const wrHolder = document.createElement('span');
+        wrHolder.className = 'scenario-wr-holder';
+        if (wr) {
+          const holderName = wr.displayName || `@${wr.username}`;
+          wrHolder.textContent = isSelfWr ? `${holderName} (You)` : holderName;
+          wrHolder.title = `World Record held by ${holderName} (@${wr.username}) — ${wr.bestTimeSec.toFixed(2)}s`;
+        } else {
+          wrHolder.textContent = 'Set the first record!';
+        }
+
+        wrRow.append(wrLeft, wrHolder);
+      }
+
       const foot = document.createElement('div');
       foot.className = 'scenario-card-foot';
       const modeSpan = document.createElement('span');
@@ -2236,7 +2280,11 @@ export class HudController {
       });
       foot.append(modeSpan, startBtn);
 
-      card.append(top, h3, desc, meta, foot);
+      if (wrRow) {
+        card.append(top, h3, desc, meta, wrRow, foot);
+      } else {
+        card.append(top, h3, desc, meta, foot);
+      }
       this.trainingGridEl.appendChild(card);
     }
   }

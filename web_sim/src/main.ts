@@ -236,6 +236,9 @@ async function bootstrap(): Promise<void> {
             attempts: localPb?.attempts,
             updatedAt: localPb?.updatedAt,
           })
+          .then(() => {
+            hud?.refreshTeamLeaderboard();
+          })
           .catch((err) => {
             console.warn('[sim3d] Failed to upload training PB:', err);
           });
@@ -345,6 +348,7 @@ async function bootstrap(): Promise<void> {
         engine.ghostRecorder.setUserScope(null);
         engine.input.setUserScope(null);
         hud?.setSyncUsername(null);
+        hud?.clearTeamLeaderboardCache();
         hud?.syncGamepadModalFromInput();
         hud?.refreshControlBindingHints();
         hud?.forceRefreshTrainingDrawer();
@@ -354,9 +358,14 @@ async function bootstrap(): Promise<void> {
       },
       onClearPersonalBests: () => {
         if (!canSyncProfile()) return;
-        void authClient.clearTrainingPBs().catch((err) => {
-          console.warn('[sim3d] Failed to clear remote training PBs:', err);
-        });
+        void authClient
+          .clearTrainingPBs()
+          .then(() => {
+            hud?.refreshTeamLeaderboard();
+          })
+          .catch((err) => {
+            console.warn('[sim3d] Failed to clear remote training PBs:', err);
+          });
       },
     });
     activeHud = hud;
