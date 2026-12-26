@@ -179,6 +179,11 @@ export class HudController {
   private trainingMeterValEl!: HTMLElement;
   private trainingMeterFillEl!: HTMLElement;
   private trainingPillTipEl!: HTMLElement;
+  private trainingCountdownOverlayEl!: HTMLElement;
+  private trainingCountdownRingEl!: HTMLElement;
+  private trainingCountdownNumEl!: HTMLElement;
+  private trainingCountdownLabelEl!: HTMLElement;
+  private lastCountdownDisplay = '';
 
   // Completion card elements
   private completeOverlayEl!: HTMLElement;
@@ -420,6 +425,10 @@ export class HudController {
     this.trainingMeterValEl = document.getElementById('training-meter-val')!;
     this.trainingMeterFillEl = document.getElementById('training-meter-fill')!;
     this.trainingPillTipEl = document.getElementById('training-pill-tip')!;
+    this.trainingCountdownOverlayEl = document.getElementById('training-countdown-overlay')!;
+    this.trainingCountdownRingEl = document.getElementById('training-countdown-ring')!;
+    this.trainingCountdownNumEl = document.getElementById('training-countdown-num')!;
+    this.trainingCountdownLabelEl = document.getElementById('training-countdown-label')!;
 
     this.completeOverlayEl = document.getElementById('training-complete-overlay')!;
     this.completeMedalBadgeEl = document.getElementById('complete-medal-badge')!;
@@ -2304,7 +2313,10 @@ export class HudController {
       this.trainingPillDiffEl.className = `diff-badge ${diffText.toLowerCase()}`;
       this.trainingPillTitleEl.textContent = training.title;
 
-      this.trainingPillTimerEl.textContent = `${training.totalSec.toFixed(2).padStart(5, '0')}s`;
+      this.trainingPillTimerEl.textContent =
+        training.status === 'countdown'
+          ? `READY ${Math.max(1, Math.ceil(training.countdownRemainingSec))}s`
+          : `${training.totalSec.toFixed(2).padStart(5, '0')}s`;
       const hasPen = training.penaltySec > 0;
       this.trainingPillPenaltyEl.textContent =
         training.penaltyFlashSec > 0 && training.lastPenaltyReason
@@ -2319,6 +2331,29 @@ export class HudController {
 
       this.trainingPillProgressEl.textContent = training.progressLabel;
       this.trainingPillTipEl.textContent = training.coachingTip;
+
+      // 3-2-1-GO launch countdown overlay
+      const showCountdown = training.status === 'countdown';
+      const showGo = training.status === 'running' && training.goFlashSec > 0;
+      if (showCountdown || showGo) {
+        const displayKey = showCountdown
+          ? String(Math.max(1, Math.ceil(training.countdownRemainingSec)))
+          : 'GO!';
+        this.trainingCountdownOverlayEl.classList.remove('hidden');
+        this.trainingCountdownRingEl.classList.toggle('is-go', showGo);
+        if (displayKey !== this.lastCountdownDisplay) {
+          this.lastCountdownDisplay = displayKey;
+          this.trainingCountdownNumEl.textContent = displayKey;
+          this.trainingCountdownLabelEl.textContent = showGo ? 'DRIVE!' : 'GET READY';
+          // Retrigger pop animation cleanly on each beat (3 -> 2 -> 1 -> GO!)
+          this.trainingCountdownRingEl.style.animation = 'none';
+          void this.trainingCountdownRingEl.offsetWidth;
+          this.trainingCountdownRingEl.style.animation = '';
+        }
+      } else {
+        this.trainingCountdownOverlayEl.classList.add('hidden');
+        this.lastCountdownDisplay = '';
+      }
 
       // Live meter bar (Dock Hold Progress OR Field-Relative Spin Meter)
       if (training.activeTarget?.kind === 'dock') {
@@ -2336,6 +2371,9 @@ export class HudController {
       } else {
         this.trainingMeterWrapEl.classList.add('hidden');
       }
+    } else {
+      this.trainingCountdownOverlayEl.classList.add('hidden');
+      this.lastCountdownDisplay = '';
     }
 
     // Completion Overlay

@@ -488,4 +488,36 @@ describe('PhysicsWorld — Scenario Props Integration (Cycle Rush & Kinematic De
     expect(phys.getScenarioPieceSnapshots()).toHaveLength(0);
     expect(phys.getGamePieceSnapshots()).toHaveLength(10);
   });
+
+  it('enforces a 3-second countdown before starting timer, penalties, or gate progress', () => {
+    const mgr = new TrainingManager(null);
+    const def = mgr.startScenario('figure8', 3.0)!;
+    let st = mgr.getState();
+    expect(st.status).toBe('countdown');
+    expect(st.countdownRemainingSec).toBeCloseTo(3.0, 5);
+    expect(st.elapsedSec).toBe(0);
+
+    // Step 2.5s (10 * 0.25s) while standing on a cone and gate: still countdown, zero timer & zero penalty
+    for (let i = 0; i < 10; i++) {
+      st = mgr.step(0.25, { wpiX: def.gates[0].wpiX, wpiY: def.gates[0].wpiY, headingDeg: 0, speedMps: 0 });
+    }
+    expect(st.status).toBe('countdown');
+    expect(st.countdownRemainingSec).toBeCloseTo(0.5, 4);
+    expect(st.elapsedSec).toBe(0);
+    expect(st.progressIndex).toBe(0);
+    expect(st.penaltyCount).toBe(0);
+
+    // Final 0.5s completes countdown -> transitions to running with GO! flash and 0.00s elapsed
+    st = mgr.step(0.25, { wpiX: def.startPose.wpiX, wpiY: def.startPose.wpiY, headingDeg: 0, speedMps: 0 });
+    st = mgr.step(0.25, { wpiX: def.startPose.wpiX, wpiY: def.startPose.wpiY, headingDeg: 0, speedMps: 0 });
+    expect(st.status).toBe('running');
+    expect(st.countdownRemainingSec).toBe(0);
+    expect(st.goFlashSec).toBeGreaterThan(0);
+    expect(st.elapsedSec).toBe(0);
+
+    // Subsequent step advances elapsed timer and triggers gate 0
+    st = mgr.step(0.2, { wpiX: def.gates[0].wpiX, wpiY: def.gates[0].wpiY, headingDeg: 0, speedMps: 2.0 });
+    expect(st.elapsedSec).toBeCloseTo(0.2, 5);
+    expect(st.progressIndex).toBe(1);
+  });
 });

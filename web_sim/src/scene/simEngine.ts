@@ -55,7 +55,11 @@ import { buildRobot, type RobotVisualRig } from './robotBuilder';
 import { ScoringVisuals } from './scoringVisuals';
 import { GhostRecorder } from '../training/ghostRecorder';
 import type { ScenarioId, ScenarioMetadata } from '../training/scenarios';
-import { TrainingManager, type TrainingStateSnapshot } from '../training/trainingManager';
+import {
+  DEFAULT_DRILL_COUNTDOWN_SEC,
+  TrainingManager,
+  type TrainingStateSnapshot,
+} from '../training/trainingManager';
 import { TrainingVisuals } from '../training/trainingVisuals';
 
 export interface SimEngineCallbacks {
@@ -1180,7 +1184,10 @@ export class SimEngine {
     return this.ghostRecorder.getState();
   }
 
-  public startScenario(id: ScenarioId | string): TrainingStateSnapshot {
+  public startScenario(
+    id: ScenarioId | string,
+    countdownSec = DEFAULT_DRILL_COUNTDOWN_SEC,
+  ): TrainingStateSnapshot {
     if (id === 'free') {
       this.stopScenario();
       return this.training.getState();
@@ -1201,7 +1208,7 @@ export class SimEngine {
     this.robot.setCarryingNote(false);
     this.syncObservedCounters(this.latestMatchState);
 
-    const def = this.training.startScenario(id as ScenarioId);
+    const def = this.training.startScenario(id as ScenarioId, countdownSec);
     if (!def) {
       this.stopScenario();
       return this.training.getState();
@@ -1451,7 +1458,21 @@ export class SimEngine {
     }
 
     // 1. Sample driver inputs (Keyboard / Touch / Gamepad / QA programmatic override)
-    const driveCmd: DriveCommand = this.input.sampleDriveCommand();
+    // Lock movement cleanly during the 3-2-1 Training Drill launch countdown to prevent false starts.
+    const rawDriveCmd: DriveCommand = this.input.sampleDriveCommand();
+    const trainingCountdownLocked = this.training.getState().status === 'countdown';
+    const driveCmd: DriveCommand = trainingCountdownLocked
+      ? {
+          ...rawDriveCmd,
+          vx: 0,
+          vy: 0,
+          omega: 0,
+          throttle: 0,
+          turn: 0,
+          leftTrack: 0,
+          rightTrack: 0,
+        }
+      : rawDriveCmd;
 
     // 2. Fuse telemetry & match state: NT4 LIVE (nt4 mode), Multiplayer Room, or isolated Solo/Local Sim
     const inMpRoom = this.isInMultiplayerRoom();

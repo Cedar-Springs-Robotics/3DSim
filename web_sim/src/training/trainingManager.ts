@@ -13,7 +13,10 @@ import {
   type ScenarioMetadata,
 } from './scenarios';
 
-export type ScenarioStatus = 'idle' | 'running' | 'completed';
+export type ScenarioStatus = 'idle' | 'countdown' | 'running' | 'completed';
+
+export const DEFAULT_DRILL_COUNTDOWN_SEC = 3.0;
+const GO_FLASH_DURATION_SEC = 0.65;
 
 export interface ActiveTargetInfo {
   kind: 'gate' | 'dock' | 'spin' | 'zone';
@@ -57,6 +60,8 @@ export interface TrainingStateSnapshot {
   title: string;
   difficulty: DifficultyTier | null;
   status: ScenarioStatus;
+  countdownRemainingSec: number;
+  goFlashSec: number;
   elapsedSec: number;
   penaltySec: number;
   totalSec: number;
@@ -114,6 +119,8 @@ export class TrainingManager {
 
   private activeScenario: ScenarioDefinition | null = null;
   private status: ScenarioStatus = 'idle';
+  private countdownRemainingSec = 0;
+  private goFlashSec = 0;
   private elapsedSec = 0;
   private penaltySec = 0;
   private penaltyCount = 0;
@@ -313,7 +320,7 @@ export class TrainingManager {
     return this.activeScenario ? this.activeScenario.id : 'free';
   }
 
-  public startScenario(id: ScenarioId): ScenarioDefinition | null {
+  public startScenario(id: ScenarioId, countdownSec = 0): ScenarioDefinition | null {
     if (id === 'free') {
       this.stopScenario();
       return null;
@@ -323,8 +330,13 @@ export class TrainingManager {
       throw new Error(`Unknown training scenario: ${id}`);
     }
 
+    const cleanCountdown =
+      Number.isFinite(countdownSec) && countdownSec > 0 ? Math.min(countdownSec, 10) : 0;
+
     this.activeScenario = def;
-    this.status = 'running';
+    this.status = cleanCountdown > 0 ? 'countdown' : 'running';
+    this.countdownRemainingSec = cleanCountdown;
+    this.goFlashSec = 0;
     this.elapsedSec = 0;
     this.penaltySec = 0;
     this.penaltyCount = 0;
@@ -350,6 +362,8 @@ export class TrainingManager {
   public stopScenario(): void {
     this.activeScenario = null;
     this.status = 'idle';
+    this.countdownRemainingSec = 0;
+    this.goFlashSec = 0;
     this.elapsedSec = 0;
     this.penaltySec = 0;
     this.penaltyCount = 0;
@@ -368,9 +382,9 @@ export class TrainingManager {
     this.isNewPersonalBest = false;
   }
 
-  public restartActive(): ScenarioDefinition | null {
+  public restartActive(countdownSec = 0): ScenarioDefinition | null {
     if (!this.activeScenario) return null;
-    return this.startScenario(this.activeScenario.id);
+    return this.startScenario(this.activeScenario.id, countdownSec);
   }
 
   public clearPersonalBests(): void {
@@ -426,9 +440,27 @@ export class TrainingManager {
     if (this.penaltyFlashSec > 0) {
       this.penaltyFlashSec = Math.max(0, this.penaltyFlashSec - dt);
     }
+    if (this.goFlashSec > 0) {
+      this.goFlashSec = Math.max(0, this.goFlashSec - dt);
+    }
 
     const def = this.activeScenario;
-    if (!def || this.status !== 'running') {
+    if (!def) {
+      return this.getState();
+    }
+
+    if (this.status === 'countdown') {
+      this.prevHeadingDeg = robot.headingDeg;
+      this.hasPrevHeading = true;
+      this.countdownRemainingSec = Math.max(0, this.countdownRemainingSec - dt);
+      if (this.countdownRemainingSec <= 0) {
+        this.status = 'running';
+        this.goFlashSec = GO_FLASH_DURATION_SEC;
+      }
+      return this.getState();
+    }
+
+    if (this.status !== 'running') {
       return this.getState();
     }
 
@@ -592,6 +624,8 @@ export class TrainingManager {
         title: 'Free Practice',
         difficulty: null,
         status: 'idle',
+        countdownRemainingSec: 0,
+        goFlashSec: 0,
         elapsedSec: 0,
         penaltySec: 0,
         totalSec: 0,
@@ -687,11 +721,18 @@ export class TrainingManager {
       }
     }
 
+    if (this.status === 'countdown') {
+      const secs = Math.max(1, Math.ceil(this.countdownRemainingSec));
+      coachingTip = `Get ready — drill starts in ${secs}…`;
+    }
+
     return {
       id: def.id,
       title: def.title,
       difficulty: def.difficulty,
       status: this.status,
+      countdownRemainingSec: this.countdownRemainingSec,
+      goFlashSec: this.goFlashSec,
       elapsedSec: this.elapsedSec,
       penaltySec: this.penaltySec,
       totalSec,

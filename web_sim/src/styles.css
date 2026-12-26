@@ -1178,6 +1178,77 @@ button:disabled {
   box-shadow: 0 0 14px rgba(192, 132, 252, 0.32);
 }
 
+/* Training Drill 3-2-1-GO Countdown Overlay */
+.training-countdown-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 32;
+}
+
+.training-countdown-ring {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 152px;
+  height: 152px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.84);
+  border: 3px solid rgba(56, 189, 248, 0.82);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.52), 0 0 28px rgba(56, 189, 248, 0.3);
+  backdrop-filter: blur(10px);
+  animation: countdown-pop 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.training-countdown-ring.is-go {
+  border-color: #4ade80;
+  background: rgba(6, 78, 59, 0.86);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.52), 0 0 36px rgba(74, 222, 128, 0.45);
+}
+
+.training-countdown-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 62px;
+  font-weight: 900;
+  line-height: 1;
+  color: #f8fafc;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+
+.training-countdown-ring.is-go .training-countdown-num {
+  font-size: 48px;
+  color: #bbf7d0;
+}
+
+.training-countdown-label {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #7dd3fc;
+}
+
+.training-countdown-ring.is-go .training-countdown-label {
+  color: #86efac;
+}
+
+@keyframes countdown-pop {
+  0% {
+    transform: scale(0.76);
+    opacity: 0.35;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
 .training-complete-card h2 {
   font-size: 20px;
   font-weight: 800;
