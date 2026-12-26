@@ -8,10 +8,12 @@ import type { PreferredSide } from './core/multiplayerClient';
 import { resolveServerConfig } from './core/serverConfig';
 import type {
   AllianceColor,
+  AuthUserSnapshot,
   AutonId,
   CadRotationPreset,
   CadScalePreset,
   CameraId,
+  ControlBindings,
   DriveMode,
   GamepadCalibration,
   GhostStateSnapshot,
@@ -21,17 +23,19 @@ import type {
   SimMode,
   SimStateSnapshot,
   SpeedProfile,
+  UserPreferences,
 } from './core/types';
 import { SimEngine } from './scene/simEngine';
 import type { ScenarioMetadata } from './training/scenarios';
 import type { TrainingStateSnapshot } from './training/trainingManager';
+import type { AdminTab } from './ui/adminModal';
 import { HudController } from './ui/hudController';
 
 export interface FrcSimTestHook {
   getState: () => SimStateSnapshot;
   setSessionMode: (mode: SessionMode) => void;
   openMultiplayerModal: (prefillCode?: string) => void;
-  openAdminConsole: (tab?: 'users' | 'rooms' | 'account') => void;
+  openAdminConsole: (tab?: AdminTab) => void;
   connectMultiplayer: (guestName?: string) => Promise<void>;
   createMultiplayerRoom: (name?: string, side?: PreferredSide) => void;
   joinMultiplayerRoom: (code: string, side?: PreferredSide) => void;
@@ -81,6 +85,9 @@ export interface FrcSimTestHook {
   setTouchInput: (lx: number, ly: number, rx?: number, ry?: number) => void;
   setGamepadCalibration: (cal: Partial<GamepadCalibration>) => GamepadCalibration;
   openGamepadModal: (open: boolean) => void;
+  openControlsModal: (open: boolean) => void;
+  getControlBindings: () => ControlBindings;
+  setControlBindings: (partial: Partial<ControlBindings>) => ControlBindings;
   openAutonBuilder: (open: boolean) => void;
   runCustomAuton: (waypoints: CustomAutonWaypoint[], preload?: boolean) => void;
   exportCustomAutonJava: (waypoints: CustomAutonWaypoint[], preload?: boolean) => string;
@@ -173,6 +180,38 @@ async function bootstrap(): Promise<void> {
     const authClient = new AuthClient(config.httpBaseUrl);
 
     let hud: HudController | null = null;
+    let hydratingProfile = false;
+    let prefSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const canSyncProfile = (): boolean =>
+      serverEnabled && (authClient.getUser() !== null || !authClient.isAuthEnabled());
+
+    const clearPendingPrefSave = (): void => {
+      if (prefSaveTimer !== null) {
+        clearTimeout(prefSaveTimer);
+        prefSaveTimer = null;
+      }
+    };
+
+    const schedulePreferencesSave = (): void => {
+      if (hydratingProfile || !canSyncProfile()) return;
+      clearPendingPrefSave();
+      prefSaveTimer = setTimeout(() => {
+        prefSaveTimer = null;
+        if (hydratingProfile || !canSyncProfile()) return;
+        const prefs: UserPreferences = {
+          driveMode: engine.input.getDriveMode(),
+          speedProfile: engine.input.getSpeedProfile(),
+          alliance: engine.getSnapshot().alliance,
+          gamepadCalibration: engine.input.getGamepadCalibration(),
+          controlBindings: engine.input.getControlBindings(),
+        };
+        void authClient.savePreferences(prefs).catch((err) => {
+          console.warn('[sim3d] Failed to save user preferences:', err);
+        });
+      }, 350);
+    };
+
     const engine = new SimEngine(viewport, {
       initialSessionMode: config.defaultSessionMode,
       onHudUpdate: (snap) => hud?.render(snap),
@@ -186,10 +225,81 @@ async function bootstrap(): Promise<void> {
       onMultiplayerRoomList: (rooms) => hud?.onMultiplayerRoomList(rooms),
       onMultiplayerError: (_code, msg) => hud?.onMultiplayerError(msg),
       onMultiplayerAuthRevoked: (reason) => hud?.handleAuthRevoked(reason),
+      onDrillComplete: (trainingSnap) => {
+        if (trainingSnap.id === 'free' || !canSyncProfile()) return;
+        const localPb = trainingSnap.personalBests[trainingSnap.id];
+        void authClient
+          .recordTrainingPB({
+            scenarioId: trainingSnap.id,
+            bestTimeSec: Number(trainingSnap.totalSec.toFixed(3)),
+            medal: trainingSnap.medal,
+            attempts: localPb?.attempts,
+            updatedAt: localPb?.updatedAt,
+          })
+          .catch((err) => {
+            console.warn('[sim3d] Failed to upload training PB:', err);
+          });
+      },
+      onPreferencesChanged: () => schedulePreferencesSave(),
+      onControlBindingsChanged: () => hud?.refreshControlBindingHints(),
       onEscape: () => hud?.handleEscape(),
       getModalState: () => hud?.getModalState() ?? 'none',
     });
     activeEngine = engine;
+
+    const applyUserScopeAndHydrateProfile = async (
+      user: AuthUserSnapshot | null,
+    ): Promise<void> => {
+      clearPendingPrefSave();
+      const scope = user?.id ?? null;
+      engine.training.setUserScope(scope);
+      engine.ghostRecorder.setUserScope(scope);
+      engine.input.setUserScope(scope);
+      hud?.setSyncUsername(user?.username ?? null);
+      hud?.syncGamepadModalFromInput();
+      hud?.refreshControlBindingHints();
+      hud?.forceRefreshTrainingDrawer();
+
+      if (!canSyncProfile()) return;
+
+      try {
+        const profile = await authClient.fetchProfile();
+        hydratingProfile = true;
+        try {
+          const prefs = profile.preferences;
+          if (prefs) {
+            if (prefs.controlBindings) {
+              engine.input.setControlBindings(prefs.controlBindings, { notify: false });
+            }
+            if (prefs.gamepadCalibration) {
+              engine.input.setGamepadCalibration(prefs.gamepadCalibration, { notify: false });
+            }
+            if (prefs.driveMode) {
+              engine.setDriveMode(prefs.driveMode);
+            }
+            if (prefs.speedProfile) {
+              engine.setSpeedProfile(prefs.speedProfile);
+            }
+            if (prefs.alliance) {
+              engine.setAlliance(prefs.alliance);
+            }
+          }
+          const localHasFaster = engine.training.mergeRemotePBs(profile.trainingPBs ?? {});
+          if (localHasFaster) {
+            void authClient.syncTrainingPBs(engine.training.exportPBs()).catch((err) => {
+              console.warn('[sim3d] Failed to sync local training PBs:', err);
+            });
+          }
+        } finally {
+          hydratingProfile = false;
+        }
+        hud?.syncGamepadModalFromInput();
+        hud?.refreshControlBindingHints();
+        hud?.forceRefreshTrainingDrawer();
+      } catch (err) {
+        console.warn('[sim3d] Failed to hydrate user profile:', err);
+      }
+    };
 
     const handlePostAuthRoutes = async (): Promise<void> => {
       if (!hud) return;
@@ -223,13 +333,30 @@ async function bootstrap(): Promise<void> {
       onServerBaseUrlChange: (nextUrl) => {
         serverEnabled = nextUrl.length > 0 || Boolean(window.__FRC_SIM_SERVER__?.enabled);
       },
-      onAuthenticated: () => {
-        void handlePostAuthRoutes();
+      onAuthenticated: (user) => {
+        void (async () => {
+          await applyUserScopeAndHydrateProfile(user);
+          await handlePostAuthRoutes();
+        })();
       },
       onSignedOut: () => {
+        clearPendingPrefSave();
+        engine.training.setUserScope(null);
+        engine.ghostRecorder.setUserScope(null);
+        engine.input.setUserScope(null);
+        hud?.setSyncUsername(null);
+        hud?.syncGamepadModalFromInput();
+        hud?.refreshControlBindingHints();
+        hud?.forceRefreshTrainingDrawer();
         if (authClient.isAuthEnabled()) {
           hud?.authModal.openLogin();
         }
+      },
+      onClearPersonalBests: () => {
+        if (!canSyncProfile()) return;
+        void authClient.clearTrainingPBs().catch((err) => {
+          console.warn('[sim3d] Failed to clear remote training PBs:', err);
+        });
       },
     });
     activeHud = hud;
@@ -304,6 +431,9 @@ async function bootstrap(): Promise<void> {
       setGamepadCalibration: (cal) =>
         hud ? hud.setGamepadCalibration(cal) : engine.input.setGamepadCalibration(cal),
       openGamepadModal: (open) => hud?.openGamepadModal(open),
+      openControlsModal: (open) => hud?.openControlsModal(open),
+      getControlBindings: () => engine.input.getControlBindings(),
+      setControlBindings: (partial) => engine.input.setControlBindings(partial),
       openAutonBuilder: (open) => hud?.openAutonBuilder(open),
       runCustomAuton: (waypoints, preload = true) => {
         hud?.syncAutonBuilderWaypoints(waypoints, preload);
@@ -335,6 +465,7 @@ async function bootstrap(): Promise<void> {
         } else if (status.authEnabled && !status.user) {
           hud.authModal.openLogin();
         } else {
+          await applyUserScopeAndHydrateProfile(status.user);
           await handlePostAuthRoutes();
         }
       } catch (err) {

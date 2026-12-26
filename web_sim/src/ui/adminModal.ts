@@ -1,5 +1,11 @@
 import { ApiRequestError, type AuthClient } from '../core/authClient';
-import type { AuthUserSnapshot, MultiplayerRoomSummary, UserRole } from '../core/types';
+import type {
+  AdminDriverProgress,
+  AuthUserSnapshot,
+  MultiplayerRoomSummary,
+  UserRole,
+} from '../core/types';
+import { TRAINING_SCENARIOS } from '../training/scenarios';
 import { trapFocusInContainer } from './focusTrap';
 
 export interface AdminModalCallbacks {
@@ -8,7 +14,7 @@ export interface AdminModalCallbacks {
   onClose?: () => void;
 }
 
-type AdminTab = 'users' | 'rooms' | 'account';
+export type AdminTab = 'users' | 'progress' | 'rooms' | 'account';
 
 export class AdminModal {
   private backdropEl: HTMLElement;
@@ -16,6 +22,7 @@ export class AdminModal {
   private closeBtnEl: HTMLButtonElement;
   private tabBtns: HTMLButtonElement[];
   private panelUsersEl: HTMLElement;
+  private panelProgressEl: HTMLElement;
   private panelRoomsEl: HTMLElement;
   private panelAccountEl: HTMLElement;
 
@@ -39,6 +46,17 @@ export class AdminModal {
   private resetPwSaveBtnEl: HTMLButtonElement;
   private resetPwCancelBtnEl: HTMLButtonElement;
   private resetPwTargetUser: AuthUserSnapshot | null = null;
+
+  // Driver Progress tab
+  private progressMetaEl: HTMLElement;
+  private progressSearchEl: HTMLInputElement;
+  private progressRefreshBtnEl: HTMLButtonElement;
+  private progressLoadingEl: HTMLElement;
+  private progressErrorEl: HTMLElement;
+  private progressRetryBtnEl: HTMLButtonElement;
+  private progressTableBodyEl: HTMLElement;
+  private progressEmptyEl: HTMLElement;
+  private driverProgress: AdminDriverProgress[] = [];
 
   // Rooms tab
   private roomsMetaEl: HTMLElement;
@@ -73,6 +91,7 @@ export class AdminModal {
       this.backdropEl.querySelectorAll<HTMLButtonElement>('[data-admin-tab]'),
     );
     this.panelUsersEl = document.getElementById('admin-tab-users')!;
+    this.panelProgressEl = document.getElementById('admin-tab-progress')!;
     this.panelRoomsEl = document.getElementById('admin-tab-rooms')!;
     this.panelAccountEl = document.getElementById('admin-tab-account')!;
 
@@ -94,6 +113,15 @@ export class AdminModal {
     this.resetPwInputEl = document.getElementById('admin-reset-pw-input') as HTMLInputElement;
     this.resetPwSaveBtnEl = document.getElementById('btn-admin-reset-pw-save') as HTMLButtonElement;
     this.resetPwCancelBtnEl = document.getElementById('btn-admin-reset-pw-cancel') as HTMLButtonElement;
+
+    this.progressMetaEl = document.getElementById('admin-progress-meta')!;
+    this.progressSearchEl = document.getElementById('admin-progress-search') as HTMLInputElement;
+    this.progressRefreshBtnEl = document.getElementById('btn-admin-progress-refresh') as HTMLButtonElement;
+    this.progressLoadingEl = document.getElementById('admin-progress-loading')!;
+    this.progressErrorEl = document.getElementById('admin-progress-error')!;
+    this.progressRetryBtnEl = document.getElementById('btn-admin-progress-retry') as HTMLButtonElement;
+    this.progressTableBodyEl = document.getElementById('admin-progress-tbody')!;
+    this.progressEmptyEl = document.getElementById('admin-progress-empty')!;
 
     this.roomsMetaEl = document.getElementById('admin-rooms-meta')!;
     this.roomsRefreshBtnEl = document.getElementById('btn-admin-rooms-refresh') as HTMLButtonElement;
@@ -143,6 +171,9 @@ export class AdminModal {
 
     this.userSearchEl.addEventListener('input', () => this.renderUsersTable(), sig);
     this.usersRetryBtnEl.addEventListener('click', () => void this.loadUsers(), sig);
+    this.progressSearchEl.addEventListener('input', () => this.renderProgressTable(), sig);
+    this.progressRefreshBtnEl.addEventListener('click', () => void this.loadDriverProgress(), sig);
+    this.progressRetryBtnEl.addEventListener('click', () => void this.loadDriverProgress(), sig);
     this.roomsRefreshBtnEl.addEventListener('click', () => void this.loadRooms(), sig);
 
     this.createFormEl.addEventListener(
@@ -187,7 +218,7 @@ export class AdminModal {
     // Non-admin users can still open the Account tab to change their own password
     for (const btn of this.tabBtns) {
       const tab = btn.dataset.adminTab as AdminTab;
-      const adminOnly = tab === 'users' || tab === 'rooms';
+      const adminOnly = tab === 'users' || tab === 'progress' || tab === 'rooms';
       btn.classList.toggle('hidden', adminOnly && !isAdmin);
     }
 
@@ -225,11 +256,14 @@ export class AdminModal {
       btn.setAttribute('aria-selected', String(active));
     }
     this.panelUsersEl.classList.toggle('hidden', tab !== 'users');
+    this.panelProgressEl.classList.toggle('hidden', tab !== 'progress');
     this.panelRoomsEl.classList.toggle('hidden', tab !== 'rooms');
     this.panelAccountEl.classList.toggle('hidden', tab !== 'account');
 
     if (tab === 'users') {
       void this.loadUsers();
+    } else if (tab === 'progress') {
+      void this.loadDriverProgress();
     } else if (tab === 'rooms') {
       void this.loadRooms();
     }
@@ -474,6 +508,87 @@ export class AdminModal {
         })();
       },
     );
+  }
+
+  private async loadDriverProgress(): Promise<void> {
+    this.progressLoadingEl.classList.remove('hidden');
+    this.progressErrorEl.classList.add('hidden');
+    this.progressRefreshBtnEl.disabled = true;
+    try {
+      this.driverProgress = await this.authClient.adminListProgress();
+      this.renderProgressTable();
+    } catch (err) {
+      const msg = err instanceof ApiRequestError ? err.message : 'Failed to load driver progress.';
+      this.progressErrorEl.querySelector('.admin-error-text')!.textContent = msg;
+      this.progressErrorEl.classList.remove('hidden');
+    } finally {
+      this.progressLoadingEl.classList.add('hidden');
+      this.progressRefreshBtnEl.disabled = false;
+    }
+  }
+
+  private renderProgressTable(): void {
+    const query = this.progressSearchEl.value.trim().toLowerCase();
+    const filtered = query
+      ? this.driverProgress.filter(
+          (d) =>
+            d.username.toLowerCase().includes(query) ||
+            d.displayName.toLowerCase().includes(query),
+        )
+      : this.driverProgress;
+
+    const totalMedals = this.driverProgress.reduce((sum, d) => sum + d.medalsTotal, 0);
+    const totalGold = this.driverProgress.reduce((sum, d) => sum + d.goldCount, 0);
+    this.progressMetaEl.textContent = `${this.driverProgress.length} driver(s) · ${totalMedals} medals earned (${totalGold} gold)`;
+
+    this.progressTableBodyEl.textContent = '';
+    this.progressEmptyEl.classList.toggle('hidden', filtered.length > 0);
+
+    for (const driver of filtered) {
+      const tr = document.createElement('tr');
+
+      const tdUser = document.createElement('td');
+      const strong = document.createElement('strong');
+      strong.textContent = driver.displayName || driver.username;
+      const sub = document.createElement('div');
+      sub.className = 'admin-cell-sub';
+      sub.textContent = `@${driver.username}${driver.enabled ? '' : ' · Disabled'}`;
+      tdUser.append(strong, sub);
+
+      const tdMedals = document.createElement('td');
+      tdMedals.className = 'admin-cell-mono';
+      tdMedals.textContent = `${driver.medalsTotal}/${TRAINING_SCENARIOS.length} · 🥇${driver.goldCount} 🥈${driver.silverCount} 🥉${driver.bronzeCount}`;
+
+      tr.append(tdUser, tdMedals);
+
+      for (const scenario of TRAINING_SCENARIOS) {
+        const td = document.createElement('td');
+        td.className = 'admin-cell-mono';
+        const pb = driver.trainingPBs[scenario.id];
+        if (pb) {
+          const pill = document.createElement('span');
+          pill.className = `progress-time-pill medal-${pb.medal}`;
+          pill.textContent = `${pb.bestTimeSec.toFixed(2)}s`;
+          pill.title = `${scenario.title}: ${pb.bestTimeSec.toFixed(2)}s (${pb.medal.toUpperCase()})`;
+          td.appendChild(pill);
+        } else {
+          const dash = document.createElement('span');
+          dash.className = 'progress-dash';
+          dash.textContent = '—';
+          td.appendChild(dash);
+        }
+        tr.appendChild(td);
+      }
+
+      const tdBinds = document.createElement('td');
+      const bindBadge = document.createElement('span');
+      bindBadge.className = `status-badge ${driver.hasCustomBindings ? 'enabled' : 'neutral'}`;
+      bindBadge.textContent = driver.hasCustomBindings ? 'CUSTOM' : 'DEFAULT';
+      tdBinds.appendChild(bindBadge);
+
+      tr.appendChild(tdBinds);
+      this.progressTableBodyEl.appendChild(tr);
+    }
   }
 
   private async loadRooms(): Promise<void> {

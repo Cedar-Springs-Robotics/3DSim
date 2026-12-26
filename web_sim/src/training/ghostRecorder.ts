@@ -17,6 +17,7 @@ export interface GhostTrack {
 }
 
 export const GHOST_STORAGE_KEY = 'frc_sim_ghosts_v1';
+export const GHOST_SCOPED_STORAGE_PREFIX = 'frc_web_sim_ghost_v1';
 const SAMPLE_INTERVAL_SEC = 0.1; // 10 Hz sampling
 const MAX_SAMPLES_PER_TRACK = 3000;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -38,6 +39,7 @@ function getDefaultStorage(): StorageLike | null {
  */
 export class GhostRecorder {
   private storage: StorageLike | null;
+  private userScope = 'guest';
   private savedTracks = new Map<Exclude<ScenarioId, 'free'>, GhostTrack>();
 
   private activeScenarioId: Exclude<ScenarioId, 'free'> | null = null;
@@ -50,10 +52,33 @@ export class GhostRecorder {
     this.loadTracks();
   }
 
+  private getScopedStorageKey(): string {
+    return `${GHOST_SCOPED_STORAGE_PREFIX}:${this.userScope}`;
+  }
+
+  public getUserScope(): string {
+    return this.userScope;
+  }
+
+  public setUserScope(userId: string | null): void {
+    const scope = userId && userId.trim() ? userId.trim() : 'guest';
+    this.userScope = scope;
+    this.savedTracks.clear();
+    this.playbackTrack = null;
+    this.currentPlaybackPose = null;
+    this.loadTracks();
+    if (this.activeScenarioId) {
+      this.playbackTrack = this.savedTracks.get(this.activeScenarioId) ?? null;
+    }
+  }
+
   private loadTracks(): void {
     if (!this.storage) return;
     try {
-      const raw = this.storage.getItem(GHOST_STORAGE_KEY);
+      let raw = this.storage.getItem(this.getScopedStorageKey());
+      if (raw === null && this.userScope === 'guest') {
+        raw = this.storage.getItem(GHOST_STORAGE_KEY);
+      }
       if (!raw) return;
       const parsed = JSON.parse(raw) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
@@ -144,7 +169,7 @@ export class GhostRecorder {
           samples: track.samples.map((s) => [s.t, s.x, s.y, s.headingDeg]),
         };
       }
-      this.storage.setItem(GHOST_STORAGE_KEY, JSON.stringify(serialized));
+      this.storage.setItem(this.getScopedStorageKey(), JSON.stringify(serialized));
     } catch {
       // Ignore quota / security errors
     }

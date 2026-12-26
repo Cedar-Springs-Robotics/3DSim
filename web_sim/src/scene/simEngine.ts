@@ -31,6 +31,7 @@ import type {
   AllianceColor,
   AutonId,
   CameraId,
+  ControlBindings,
   DriveCommand,
   DriveMode,
   GhostStateSnapshot,
@@ -70,6 +71,9 @@ export interface SimEngineCallbacks {
   onMultiplayerRoomList?: (rooms: MultiplayerRoomSummary[]) => void;
   onMultiplayerError?: (code: string, message: string) => void;
   onMultiplayerAuthRevoked?: (reason: string) => void;
+  onDrillComplete?: (snapshot: TrainingStateSnapshot) => void;
+  onPreferencesChanged?: () => void;
+  onControlBindingsChanged?: (bindings: ControlBindings) => void;
   onEscape?: () => void;
   getModalState?: () => ModalOverlayState;
 }
@@ -283,6 +287,7 @@ export class SimEngine {
       onToggleMode: () => this.toggleMode(),
       onToggleFieldRelative: () => {
         this.setDriveMode(this.input.getDriveMode());
+        this.callbacks.onPreferencesChanged?.();
       },
       onCycleDriveMode: () => {
         this.cycleDriveMode();
@@ -314,6 +319,8 @@ export class SimEngine {
           this.restartScenario();
         }
       },
+      onPreferencesChanged: () => this.callbacks.onPreferencesChanged?.(),
+      onControlBindingsChanged: (bindings) => this.callbacks.onControlBindingsChanged?.(bindings),
       onEscape: () => this.callbacks.onEscape?.(),
       getModalState: () => this.callbacks.getModalState?.() ?? 'none',
     });
@@ -731,9 +738,13 @@ export class SimEngine {
       this.multiplayer.switchSide(alliance);
       return;
     }
+    const changed = this.alliance !== alliance;
     this.alliance = alliance;
     this.localMatch.setAlliance(alliance);
     this.robot.setAllianceColor(alliance);
+    if (changed) {
+      this.callbacks.onPreferencesChanged?.();
+    }
     this.pushHudNow();
   }
 
@@ -752,6 +763,7 @@ export class SimEngine {
   }
 
   public setDriveMode(mode: DriveMode): void {
+    const changed = this.input.getDriveMode() !== mode;
     this.input.setDriveMode(mode);
     this.localSim.setDriveMode(mode);
     this.localMatch.setDriveMode(mode);
@@ -760,16 +772,21 @@ export class SimEngine {
     if (this.sessionMode === 'nt4') {
       this.nt4.publishDriveMode(mode);
     }
+    if (changed) {
+      this.callbacks.onPreferencesChanged?.();
+    }
     this.pushHudNow();
   }
 
   public cycleDriveMode(): DriveMode {
     const next = this.input.cycleDriveMode();
     this.setDriveMode(next);
+    this.callbacks.onPreferencesChanged?.();
     return next;
   }
 
   public setSpeedProfile(profile: SpeedProfile): void {
+    const changed = this.input.getSpeedProfile() !== profile;
     this.input.setSpeedProfile(profile);
     this.localSim.setSpeedProfile(profile);
     this.localMatch.setSpeedProfile(profile);
@@ -777,6 +794,9 @@ export class SimEngine {
     this.pendingSpeedProfile = { value: profile, untilMs: performance.now() + 300 };
     if (this.sessionMode === 'nt4') {
       this.nt4.publishSpeedProfile(profile);
+    }
+    if (changed) {
+      this.callbacks.onPreferencesChanged?.();
     }
     this.pushHudNow();
   }
@@ -1757,6 +1777,7 @@ export class SimEngine {
           },
         );
         this.trainingVisuals.updateGhost(null);
+        this.callbacks.onDrillComplete?.(trainingState);
         this.pushHudNow();
       } else {
         this.trainingVisuals.updateGhost(null);

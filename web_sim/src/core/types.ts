@@ -1,4 +1,8 @@
+import type { MedalTier } from '../training/scenarios';
 import type { TrainingStateSnapshot } from '../training/trainingManager';
+import type { ActionBinding, BindableActionId, ControlBindings } from './controlBindings';
+
+export type { ActionBinding, BindableActionId, ControlBindings };
 
 export type SimMode = 'visual' | 'physics';
 
@@ -248,6 +252,69 @@ export interface GamepadCalibration {
   invertX: boolean;
   invertY: boolean;
   invertRot: boolean;
+}
+
+export interface UserPreferences {
+  driveMode?: DriveMode;
+  speedProfile?: SpeedProfile;
+  alliance?: AllianceColor;
+  gamepadCalibration?: GamepadCalibration;
+  controlBindings?: Partial<ControlBindings>;
+}
+
+export interface TrainingPBRecord {
+  bestTimeSec: number;
+  medal: MedalTier;
+  attempts: number;
+  updatedAt: string;
+}
+
+export interface UserProfileData {
+  trainingPBs: Record<string, TrainingPBRecord>;
+  preferences: UserPreferences;
+  updatedAt: string;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  username: string;
+  displayName: string;
+  bestTimeSec: number;
+  medal: MedalTier;
+  attempts: number;
+  updatedAt: string;
+}
+
+export interface OverallLeaderboardEntry {
+  userId: string;
+  username: string;
+  displayName: string;
+  medalsTotal: number;
+  goldCount: number;
+  silverCount: number;
+  bronzeCount: number;
+  completedDrills: number;
+  totalBestTimeSec: number;
+}
+
+export interface LeaderboardResponse {
+  scenarios: Record<string, LeaderboardEntry[]>;
+  overall: OverallLeaderboardEntry[];
+}
+
+export interface AdminDriverProgress {
+  userId: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  enabled: boolean;
+  lastLoginAt: string | null;
+  medalsTotal: number;
+  goldCount: number;
+  silverCount: number;
+  bronzeCount: number;
+  trainingPBs: Record<string, TrainingPBRecord>;
+  hasCustomBindings: boolean;
 }
 
 export interface GhostPose {

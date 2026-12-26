@@ -2,6 +2,15 @@ import {
   PRECISION_SPEED_SCALE,
   SPEED_PROFILES,
 } from './constants';
+import {
+  BINDABLE_ACTION_IDS,
+  cloneControlBindings,
+  DEFAULT_CONTROL_BINDINGS,
+  reassignBinding,
+  sanitizeControlBindings,
+  type BindableActionId,
+  type ControlBindings,
+} from './controlBindings';
 import type {
   CameraId,
   DriveCommand,
@@ -15,6 +24,7 @@ export type ModalOverlayState =
   | 'confirm'
   | 'training'
   | 'gamepad'
+  | 'controls'
   | 'auton'
   | 'match-complete'
   | 'multiplayer'
@@ -22,6 +32,7 @@ export type ModalOverlayState =
   | 'auth';
 
 export const GAMEPAD_CAL_STORAGE_KEY = 'frc_sim_gamepad_cal_v1';
+export const CONTROL_BINDINGS_STORAGE_KEY = 'frc_sim_control_bindings_v1';
 
 export const DEFAULT_GAMEPAD_CALIBRATION: GamepadCalibration = {
   deadband: 0.08,
@@ -48,18 +59,18 @@ export interface InputCallbacks {
   onShootSpeaker?: () => void;
   onScoreAmp?: () => void;
   onSmartAction?: () => void;
+  onPreferencesChanged?: () => void;
+  onControlBindingsChanged?: (bindings: ControlBindings) => void;
   getModalState?: () => ModalOverlayState;
 }
 
-const KEY_TO_CAMERA: Record<string, CameraId> = {
+const STATION_KEY_TO_CAMERA: Record<string, CameraId> = {
   Digit1: 'red-left',
   Digit2: 'red-center',
   Digit3: 'red-right',
   Digit4: 'blue-left',
   Digit5: 'blue-center',
   Digit6: 'blue-right',
-  KeyR: 'robot',
-  Digit0: 'overhead',
 };
 
 /**
@@ -112,8 +123,11 @@ export class InputManager {
   private touchInput = { lx: 0, ly: 0, rx: 0, ry: 0 };
   private touchPrecision = false;
 
-  // Persisted gamepad calibration
+  // User-scoped localStorage persistence
+  private userScope = 'guest';
   private gamepadCal: GamepadCalibration = { ...DEFAULT_GAMEPAD_CALIBRATION };
+  private controlBindings: ControlBindings = cloneControlBindings(DEFAULT_CONTROL_BINDINGS);
+  private prevGamepadButtons: boolean[] = [];
 
   private callbacks: InputCallbacks;
   private boundKeyDown: (e: KeyboardEvent) => void;
@@ -132,6 +146,29 @@ export class InputManager {
       }
     };
     this.loadGamepadCalibration();
+    this.loadControlBindings();
+  }
+
+  private getGamepadCalKey(): string {
+    return `${GAMEPAD_CAL_STORAGE_KEY}:${this.userScope}`;
+  }
+
+  private getControlBindingsKey(): string {
+    return `${CONTROL_BINDINGS_STORAGE_KEY}:${this.userScope}`;
+  }
+
+  public getUserScope(): string {
+    return this.userScope;
+  }
+
+  public setUserScope(userId: string | null): void {
+    const scope = userId && userId.trim() ? userId.trim() : 'guest';
+    this.userScope = scope;
+    this.gamepadCal = { ...DEFAULT_GAMEPAD_CALIBRATION };
+    this.controlBindings = cloneControlBindings(DEFAULT_CONTROL_BINDINGS);
+    this.loadGamepadCalibration();
+    this.loadControlBindings();
+    this.callbacks.onControlBindingsChanged?.(this.getControlBindings());
   }
 
   private loadGamepadCalibration(): void {
@@ -139,7 +176,10 @@ export class InputManager {
       if (typeof window === 'undefined' || !('localStorage' in window) || !window.localStorage) {
         return;
       }
-      const raw = window.localStorage.getItem(GAMEPAD_CAL_STORAGE_KEY);
+      let raw = window.localStorage.getItem(this.getGamepadCalKey());
+      if (raw === null && this.userScope === 'guest') {
+        raw = window.localStorage.getItem(GAMEPAD_CAL_STORAGE_KEY);
+      }
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<GamepadCalibration>;
       this.gamepadCal = sanitizeGamepadCalibration(parsed);
@@ -151,7 +191,37 @@ export class InputManager {
   private saveGamepadCalibration(): void {
     try {
       if (typeof window !== 'undefined' && 'localStorage' in window && window.localStorage) {
-        window.localStorage.setItem(GAMEPAD_CAL_STORAGE_KEY, JSON.stringify(this.gamepadCal));
+        window.localStorage.setItem(this.getGamepadCalKey(), JSON.stringify(this.gamepadCal));
+      }
+    } catch {
+      // Ignore storage quota or security errors
+    }
+  }
+
+  private loadControlBindings(): void {
+    try {
+      if (typeof window === 'undefined' || !('localStorage' in window) || !window.localStorage) {
+        return;
+      }
+      let raw = window.localStorage.getItem(this.getControlBindingsKey());
+      if (raw === null && this.userScope === 'guest') {
+        raw = window.localStorage.getItem(CONTROL_BINDINGS_STORAGE_KEY);
+      }
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<Record<string, unknown>>;
+      this.controlBindings = sanitizeControlBindings(parsed);
+    } catch {
+      // Ignore corrupt or blocked localStorage
+    }
+  }
+
+  private saveControlBindings(): void {
+    try {
+      if (typeof window !== 'undefined' && 'localStorage' in window && window.localStorage) {
+        window.localStorage.setItem(
+          this.getControlBindingsKey(),
+          JSON.stringify(this.controlBindings),
+        );
       }
     } catch {
       // Ignore storage quota or security errors
@@ -162,16 +232,73 @@ export class InputManager {
     return { ...this.gamepadCal };
   }
 
-  public setGamepadCalibration(partial: Partial<GamepadCalibration>): GamepadCalibration {
+  public setGamepadCalibration(
+    partial: Partial<GamepadCalibration>,
+    opts?: { notify?: boolean },
+  ): GamepadCalibration {
     this.gamepadCal = sanitizeGamepadCalibration({ ...this.gamepadCal, ...partial });
     this.saveGamepadCalibration();
+    if (opts?.notify !== false) {
+      this.callbacks.onPreferencesChanged?.();
+    }
     return { ...this.gamepadCal };
   }
 
-  public resetGamepadCalibration(): GamepadCalibration {
+  public resetGamepadCalibration(opts?: { notify?: boolean }): GamepadCalibration {
     this.gamepadCal = { ...DEFAULT_GAMEPAD_CALIBRATION };
     this.saveGamepadCalibration();
+    if (opts?.notify !== false) {
+      this.callbacks.onPreferencesChanged?.();
+    }
     return { ...this.gamepadCal };
+  }
+
+  public getControlBindings(): ControlBindings {
+    return cloneControlBindings(this.controlBindings);
+  }
+
+  public setControlBindings(
+    partial: Partial<ControlBindings> | null | undefined,
+    opts?: { notify?: boolean },
+  ): ControlBindings {
+    this.controlBindings = sanitizeControlBindings(
+      partial as Partial<Record<string, unknown>> | null | undefined,
+    );
+    this.saveControlBindings();
+    const cloned = this.getControlBindings();
+    this.callbacks.onControlBindingsChanged?.(cloned);
+    if (opts?.notify !== false) {
+      this.callbacks.onPreferencesChanged?.();
+    }
+    return cloned;
+  }
+
+  public setActionBinding(
+    actionId: BindableActionId,
+    slot: 'key' | 'gamepadButton',
+    value: string | number | null,
+    opts?: { notify?: boolean },
+  ): { bindings: ControlBindings; clearedActionId: BindableActionId | null } {
+    const result = reassignBinding(this.controlBindings, actionId, slot, value);
+    this.controlBindings = result.bindings;
+    this.saveControlBindings();
+    const cloned = this.getControlBindings();
+    this.callbacks.onControlBindingsChanged?.(cloned);
+    if (opts?.notify !== false) {
+      this.callbacks.onPreferencesChanged?.();
+    }
+    return { bindings: cloned, clearedActionId: result.clearedActionId };
+  }
+
+  public resetControlBindings(opts?: { notify?: boolean }): ControlBindings {
+    this.controlBindings = cloneControlBindings(DEFAULT_CONTROL_BINDINGS);
+    this.saveControlBindings();
+    const cloned = this.getControlBindings();
+    this.callbacks.onControlBindingsChanged?.(cloned);
+    if (opts?.notify !== false) {
+      this.callbacks.onPreferencesChanged?.();
+    }
+    return cloned;
   }
 
   public setTouchInput(lx: number, ly: number, rx = 0, ry = 0): void {
@@ -311,6 +438,63 @@ export class InputManager {
     return role === 'button' || role === 'menuitem' || role === 'tab';
   }
 
+  private dispatchAction(actionId: BindableActionId): void {
+    switch (actionId) {
+      case 'intake':
+        this.callbacks.onIntake?.();
+        return;
+      case 'shootSpeaker':
+        this.callbacks.onShootSpeaker?.();
+        return;
+      case 'scoreAmp':
+        this.callbacks.onScoreAmp?.();
+        return;
+      case 'smartAction':
+        this.callbacks.onSmartAction?.();
+        return;
+      case 'precisionSlow':
+        return;
+      case 'toggleMode':
+        this.callbacks.onToggleMode();
+        return;
+      case 'toggleFieldRelative':
+        if (!this.isSwerveMode()) return;
+        this.setFieldRelative(!this.isFieldRelative());
+        this.callbacks.onToggleFieldRelative();
+        return;
+      case 'cycleDriveMode':
+        this.callbacks.onCycleDriveMode?.();
+        return;
+      case 'resetField':
+        this.callbacks.onReset();
+        return;
+      case 'restartDrill':
+        this.callbacks.onRestartScenario?.();
+        return;
+      case 'cameraRobot':
+        this.callbacks.onSelectCamera('robot');
+        return;
+      case 'cameraOverhead':
+        this.callbacks.onSelectCamera('overhead');
+        return;
+      case 'toggleTraining':
+        this.callbacks.onToggleTrainingDrawer?.();
+        return;
+      case 'toggleMatch':
+        this.callbacks.onToggleMatchPanel?.();
+        return;
+      case 'toggleBotConfig':
+        this.callbacks.onToggleBotConfig?.();
+        return;
+      case 'toggleMiniMap':
+        this.callbacks.onToggleMiniMap?.();
+        return;
+      case 'toggleMultiplayer':
+        this.callbacks.onToggleMultiplayerModal?.();
+        return;
+    }
+  }
+
   private handleKeyDown(e: KeyboardEvent): void {
     if (this.isTypingInInput(e.target)) {
       if (e.code === 'Escape') {
@@ -329,7 +513,8 @@ export class InputManager {
         this.callbacks.onEscape?.();
         return;
       }
-      if (modalState === 'training' && e.code === 'KeyT' && !e.repeat) {
+      const trainingKey = this.controlBindings.toggleTraining.key;
+      if (modalState === 'training' && trainingKey !== null && e.code === trainingKey && !e.repeat) {
         e.preventDefault();
         this.callbacks.onToggleTrainingDrawer?.();
         return;
@@ -348,104 +533,29 @@ export class InputManager {
 
     if (e.repeat) return;
 
-    const cam = KEY_TO_CAMERA[e.code];
-    if (cam) {
-      e.preventDefault();
-      this.callbacks.onSelectCamera(cam);
-      return;
-    }
-
-    if (e.code === 'KeyP') {
-      e.preventDefault();
-      this.callbacks.onToggleMode();
-      return;
-    }
-
-    if (e.code === 'KeyF') {
-      e.preventDefault();
-      if (!this.isSwerveMode()) {
-        return;
-      }
-      this.setFieldRelative(!this.isFieldRelative());
-      this.callbacks.onToggleFieldRelative();
-      return;
-    }
-
-    if (e.code === 'KeyG') {
-      e.preventDefault();
-      this.callbacks.onCycleDriveMode?.();
-      return;
-    }
-
-    if (e.code === 'KeyM') {
-      e.preventDefault();
-      this.callbacks.onToggleMatchPanel?.();
-      return;
-    }
-
-    if (e.code === 'KeyB') {
-      e.preventDefault();
-      this.callbacks.onToggleBotConfig?.();
-      return;
-    }
-
-    if (e.code === 'KeyL') {
-      e.preventDefault();
-      this.callbacks.onToggleMultiplayerModal?.();
-      return;
-    }
-
-    if (e.code === 'KeyZ') {
-      e.preventDefault();
-      this.callbacks.onIntake?.();
-      return;
-    }
-
-    if (e.code === 'KeyX') {
-      e.preventDefault();
-      this.callbacks.onShootSpeaker?.();
-      return;
-    }
-
-    if (e.code === 'KeyC') {
-      e.preventDefault();
-      this.callbacks.onScoreAmp?.();
-      return;
-    }
-
-    if (e.code === 'Space') {
-      e.preventDefault();
-      this.callbacks.onSmartAction?.();
-      return;
-    }
-
-    if (e.code === 'KeyT') {
-      e.preventDefault();
-      this.callbacks.onToggleTrainingDrawer?.();
-      return;
-    }
-
-    if (e.code === 'KeyN') {
-      e.preventDefault();
-      this.callbacks.onToggleMiniMap?.();
-      return;
-    }
-
-    if (e.code === 'Enter') {
-      e.preventDefault();
-      this.callbacks.onRestartScenario?.();
-      return;
-    }
-
     if (e.code === 'Escape') {
       e.preventDefault();
       this.callbacks.onEscape?.();
       return;
     }
 
-    if (e.code === 'Backspace') {
+    // Check customizable action bindings first so user overrides take priority over fixed defaults
+    for (const actionId of BINDABLE_ACTION_IDS) {
+      if (actionId === 'precisionSlow') continue;
+      const boundKey = this.controlBindings[actionId].key;
+      if (boundKey !== null && boundKey === e.code) {
+        e.preventDefault();
+        this.dispatchAction(actionId);
+        return;
+      }
+    }
+
+    // Fixed 1-6 Alliance Station POV cameras
+    const stationCam = STATION_KEY_TO_CAMERA[e.code];
+    if (stationCam) {
       e.preventDefault();
-      this.callbacks.onReset();
+      this.callbacks.onSelectCamera(stationCam);
+      return;
     }
   }
 
@@ -505,10 +615,56 @@ export class InputManager {
       };
     }
 
+    // Poll active gamepad buttons for hold-to-slow precision AND rising-edge bound action triggers
+    let gamepadPrecision = false;
+    let activePad: Gamepad | null = null;
+    if (typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function') {
+      for (const pad of navigator.getGamepads()) {
+        if (pad && pad.connected) {
+          activePad = pad;
+          break;
+        }
+      }
+    }
+
+    if (activePad && Array.isArray(activePad.buttons)) {
+      const modalState = this.callbacks.getModalState?.() ?? 'none';
+      const slowBtn = this.controlBindings.precisionSlow.gamepadButton;
+      const nextPressed: boolean[] = [];
+
+      for (let i = 0; i < activePad.buttons.length; i++) {
+        const btn = activePad.buttons[i];
+        const isPressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
+        nextPressed[i] = isPressed;
+
+        if (slowBtn !== null && i === slowBtn && isPressed) {
+          gamepadPrecision = true;
+        }
+
+        const wasPressed = this.prevGamepadButtons[i] ?? false;
+        if (isPressed && !wasPressed && modalState === 'none') {
+          for (const actionId of BINDABLE_ACTION_IDS) {
+            if (actionId === 'precisionSlow') continue;
+            if (this.controlBindings[actionId].gamepadButton === i) {
+              this.dispatchAction(actionId);
+              break;
+            }
+          }
+        }
+      }
+
+      this.prevGamepadButtons = nextPressed;
+    } else if (this.prevGamepadButtons.length > 0) {
+      this.prevGamepadButtons = [];
+    }
+
+    const slowKey = this.controlBindings.precisionSlow.key;
+    const keyPrecision =
+      (slowKey !== null && this.pressedKeys.has(slowKey)) ||
+      (slowKey === 'ShiftLeft' && this.pressedKeys.has('ShiftRight'));
+
     const precision =
-      this.pressedKeys.has('ShiftLeft') ||
-      this.pressedKeys.has('ShiftRight') ||
-      this.touchPrecision
+      keyPrecision || this.touchPrecision || gamepadPrecision
         ? PRECISION_SPEED_SCALE
         : 1.0;
 

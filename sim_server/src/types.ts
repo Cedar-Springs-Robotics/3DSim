@@ -34,7 +34,102 @@ export type SeatRole = 'blue' | 'red' | 'spectator';
 export type PreferredSide = 'auto' | 'blue' | 'red' | 'spectator';
 export type MatchPhase = 'STANDBY' | 'AUTON' | 'TELEOP' | 'FINISHED';
 export type DriveMode = 'swerve-field' | 'swerve-robot' | 'arcade' | 'tank';
+export type SpeedProfile = 'rookie' | 'standard' | 'turbo';
 export type ScoringTargetId = 'blue-speaker' | 'red-speaker' | 'blue-amp' | 'red-amp';
+
+export type MedalTier = 'none' | 'bronze' | 'silver' | 'gold';
+
+export interface TrainingPBRecord {
+  bestTimeSec: number;
+  medal: MedalTier;
+  attempts: number;
+  updatedAt: string;
+}
+
+export type BindableActionId =
+  | 'intake'
+  | 'shootSpeaker'
+  | 'scoreAmp'
+  | 'smartAction'
+  | 'precisionSlow'
+  | 'toggleMode'
+  | 'cycleDriveMode'
+  | 'toggleFieldRelative'
+  | 'resetField'
+  | 'restartDrill'
+  | 'toggleTraining'
+  | 'toggleMatch'
+  | 'toggleBotConfig'
+  | 'toggleMiniMap'
+  | 'toggleMultiplayer'
+  | 'cameraRobot'
+  | 'cameraOverhead';
+
+export interface ActionBinding {
+  key: string | null;
+  gamepadButton: number | null;
+}
+
+export type ControlBindings = Partial<Record<BindableActionId, ActionBinding>>;
+
+export interface GamepadCalibration {
+  deadband: number;
+  expo: number;
+  invertX: boolean;
+  invertY: boolean;
+  invertRot: boolean;
+}
+
+export interface UserPreferences {
+  driveMode?: DriveMode;
+  speedProfile?: SpeedProfile;
+  alliance?: AllianceColor;
+  gamepadCalibration?: GamepadCalibration;
+  controlBindings?: ControlBindings;
+}
+
+export interface UserProfileData {
+  trainingPBs: Record<string, TrainingPBRecord>;
+  preferences: UserPreferences;
+  updatedAt: string;
+}
+
+export interface LeaderboardEntry {
+  userId: string;
+  username: string;
+  displayName: string;
+  bestTimeSec: number;
+  medal: MedalTier;
+  attempts: number;
+  updatedAt: string;
+}
+
+export interface OverallLeaderboardEntry {
+  userId: string;
+  username: string;
+  displayName: string;
+  medalsTotal: number;
+  goldCount: number;
+  silverCount: number;
+  bronzeCount: number;
+  completedDrills: number;
+  totalBestTimeSec: number;
+}
+
+export interface AdminDriverProgress {
+  userId: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  enabled: boolean;
+  lastLoginAt: string | null;
+  medalsTotal: number;
+  goldCount: number;
+  silverCount: number;
+  bronzeCount: number;
+  trainingPBs: Record<string, TrainingPBRecord>;
+  hasCustomBindings: boolean;
+}
 
 export interface ModuleState {
   angleDeg: number;

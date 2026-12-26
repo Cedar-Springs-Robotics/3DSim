@@ -7,9 +7,13 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { AuthError, SESSION_TTL_MS, UserStore } from './auth.js';
 import type { LoginRateLimiter, RedisKvStore } from './lib/redis.js';
 import { MAX_BOTS_PER_ALLIANCE, RoomError, RoomManager } from './rooms.js';
+import { ProfileError, UserProfileStore } from './userProfiles.js';
 import type {
   ClientToServerMessage,
+  MedalTier,
   ServerToClientMessage,
+  TrainingPBRecord,
+  UserPreferences,
   UserPublic,
   UserRole,
 } from './types.js';
@@ -160,6 +164,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
 
 export class SimServer {
   public readonly auth: UserStore;
+  public readonly userProfiles: UserProfileStore;
   public readonly rooms: RoomManager;
   public readonly httpServer: http.Server;
   public readonly storageBackend: 'upstash-redis+disk' | 'disk';
@@ -201,6 +206,11 @@ export class SimServer {
       redis: options.redis ?? null,
       keyPrefix: options.redisKeyPrefix,
     });
+    this.userProfiles = new UserProfileStore({
+      dataDir: options.dataDir,
+      redis: options.redis ?? null,
+      keyPrefix: options.redisKeyPrefix,
+    });
     this.storageBackend = this.auth.isRemoteStorageEnabled() ? 'upstash-redis+disk' : 'disk';
     this.loginRateLimiter = options.loginRateLimiter ?? null;
     this.rooms = new RoomManager();
@@ -228,7 +238,7 @@ export class SimServer {
   }
 
   public async start(): Promise<{ host: string; port: number }> {
-    await this.auth.hydrateFromRedis();
+    await Promise.all([this.auth.hydrateFromRedis(), this.userProfiles.hydrateFromRedis()]);
 
     await new Promise<void>((resolve, reject) => {
       this.httpServer.once('error', reject);
@@ -273,7 +283,7 @@ export class SimServer {
     await new Promise<void>((resolve) => {
       this.httpServer.close(() => resolve());
     });
-    await this.auth.flushRemoteWrites();
+    await Promise.all([this.auth.flushRemoteWrites(), this.userProfiles.flushRemoteWrites()]);
   }
 
   private setSecurityHeaders(res: ServerResponse, req: IncomingMessage, isApi: boolean): void {
@@ -290,7 +300,7 @@ export class SimServer {
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Credentials', 'true');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     }
   }
 
@@ -340,6 +350,17 @@ export class SimServer {
     return result;
   }
 
+  private resolveProfileUserId(req: IncomingMessage, url: URL): string {
+    const { user } = this.authenticateRequest(req, url);
+    if (this.authEnabled) {
+      if (!user) {
+        throw new AuthError(401, 'AUTH_REQUIRED', 'Authentication required.');
+      }
+      return user.id;
+    }
+    return user?.id ?? 'guest';
+  }
+
   private disconnectSessionsForUser(
     userId: string,
     reason: string,
@@ -383,7 +404,7 @@ export class SimServer {
       try {
         await this.handleApiRoute(method, pathname, url, req, res);
       } catch (err) {
-        if (err instanceof AuthError) {
+        if (err instanceof AuthError || err instanceof ProfileError) {
           this.sendJson(res, req, err.status, { error: err.message, code: err.code });
         } else if (err instanceof RoomError) {
           this.sendJson(res, req, 400, { error: err.message, code: err.code });
@@ -484,6 +505,67 @@ export class SimServer {
       return;
     }
 
+    // ---- User Profile & Training Leaderboard Endpoints ----
+    if (method === 'GET' && pathname === '/api/profile') {
+      const userId = this.resolveProfileUserId(req, url);
+      this.sendJson(res, req, 200, { profile: this.userProfiles.getProfile(userId) });
+      return;
+    }
+
+    if (method === 'PUT' && pathname === '/api/profile/preferences') {
+      const userId = this.resolveProfileUserId(req, url);
+      const body = await readJsonBody(req);
+      const rawPrefs =
+        body.preferences && typeof body.preferences === 'object' && !Array.isArray(body.preferences)
+          ? (body.preferences as Partial<UserPreferences>)
+          : (body as Partial<UserPreferences>);
+      const profile = this.userProfiles.updatePreferences(userId, rawPrefs);
+      this.sendJson(res, req, 200, { profile });
+      return;
+    }
+
+    if (method === 'POST' && pathname === '/api/profile/training') {
+      const userId = this.resolveProfileUserId(req, url);
+      const body = await readJsonBody(req);
+      if (
+        body.trainingPBs &&
+        typeof body.trainingPBs === 'object' &&
+        !Array.isArray(body.trainingPBs)
+      ) {
+        const profile = this.userProfiles.mergeTrainingPBs(
+          userId,
+          body.trainingPBs as Record<string, Partial<TrainingPBRecord>>,
+        );
+        this.sendJson(res, req, 200, { profile });
+        return;
+      }
+      const profile = this.userProfiles.recordTrainingPB(userId, {
+        scenarioId: body.scenarioId as string,
+        bestTimeSec: body.bestTimeSec as number,
+        medal: body.medal as MedalTier,
+        attempts: body.attempts as number | undefined,
+        updatedAt: body.updatedAt as string | undefined,
+      });
+      this.sendJson(res, req, 200, { profile });
+      return;
+    }
+
+    if (method === 'DELETE' && pathname === '/api/profile/training') {
+      const userId = this.resolveProfileUserId(req, url);
+      const profile = this.userProfiles.clearTrainingPBs(userId);
+      this.sendJson(res, req, 200, { profile });
+      return;
+    }
+
+    if (method === 'GET' && pathname === '/api/leaderboard') {
+      if (this.authEnabled) {
+        this.resolveProfileUserId(req, url);
+      }
+      const board = this.userProfiles.buildLeaderboard(this.auth.listUsers());
+      this.sendJson(res, req, 200, board);
+      return;
+    }
+
     // ---- Public/Authenticated Rooms Listing ----
     if (method === 'GET' && pathname === '/api/rooms') {
       if (this.authEnabled) {
@@ -540,10 +622,18 @@ export class SimServer {
       if (method === 'DELETE') {
         const { user: adminUser } = this.requireAdmin(req, url);
         this.auth.deleteUserByAdmin(targetUserId, adminUser.id);
+        this.userProfiles.deleteUser(targetUserId);
         this.disconnectSessionsForUser(targetUserId, 'Account removed by administrator', 4003);
         this.sendJson(res, req, 200, { ok: true });
         return;
       }
+    }
+
+    if (pathname === '/api/admin/progress' && method === 'GET') {
+      this.requireAdmin(req, url);
+      const drivers = this.userProfiles.buildAdminProgress(this.auth.listUsers());
+      this.sendJson(res, req, 200, { drivers });
+      return;
     }
 
     if (pathname === '/api/admin/rooms' && method === 'GET') {

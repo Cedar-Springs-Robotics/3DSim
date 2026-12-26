@@ -325,8 +325,9 @@
             </div>
 
             <div class="match-section">
-              <div class="match-section-row">
-                <span class="match-section-label">Controller / Input</span>
+              <span class="match-section-label">Controller / Input</span>
+              <div class="seg-grid-2">
+                <button id="btn-open-controls" type="button" class="small-btn accent-subtle">Key &amp; Controller Binds</button>
                 <button id="btn-open-gamepad" type="button" class="small-btn accent-subtle">Gamepad Calibration</button>
               </div>
             </div>
@@ -590,6 +591,35 @@
       </section>
     </div>
 
+    <!-- Customizable Keyboard & Controller Bindings Modal -->
+    <div class="modal-backdrop hidden" id="controls-modal-backdrop">
+      <section class="glass-card modal-card controls-modal" role="dialog" aria-modal="true" aria-label="Controls and Keybinds">
+        <div class="modal-header">
+          <div>
+            <div class="modal-title-row">
+              <h2>Controls &amp; Keybinds</h2>
+              <span class="sync-pill local" id="controls-sync-badge">Saved on this device</span>
+            </div>
+            <p class="modal-sub">Click any keyboard or controller button slot to rebind · Press Esc to cancel</p>
+          </div>
+          <button id="btn-controls-close" type="button" class="small-btn">Close (Esc)</button>
+        </div>
+
+        <div class="gp-status disconnected" id="controls-gp-status">
+          No controller detected — press a button on your gamepad
+        </div>
+
+        <div class="controls-status-banner hidden" id="controls-status-banner" role="status" aria-live="polite"></div>
+
+        <div class="controls-bindings-list" id="controls-bindings-list"></div>
+
+        <div class="controls-modal-footer">
+          <button id="btn-controls-reset" type="button" class="small-btn danger-subtle">Reset Defaults</button>
+          <button id="btn-controls-done" type="button" class="small-btn accent-subtle">Close (Esc)</button>
+        </div>
+      </section>
+    </div>
+
     <!-- Feature 5: Custom Autonomous Path Builder Modal -->
     <div class="modal-backdrop hidden" id="auton-builder-backdrop">
       <section class="glass-card modal-card auton-modal" role="dialog" aria-modal="true" aria-label="Custom Autonomous Path Builder">
@@ -672,37 +702,83 @@
       <aside class="glass-card training-drawer" id="training-drawer" role="dialog" aria-label="Driver Training Drills">
         <div class="training-drawer-header">
           <div>
-            <h2>FRC Driver Training Drills</h2>
+            <div class="modal-title-row">
+              <h2>FRC Driver Training Drills</h2>
+              <span class="sync-pill local" id="training-sync-badge">Saved locally</span>
+            </div>
             <p class="training-drawer-sub">6 coach-approved swerve scenarios · Press <kbd>T</kbd> to toggle</p>
           </div>
           <button id="btn-training-drawer-close" type="button" class="small-btn">Close (Esc)</button>
         </div>
 
-        <div class="training-free-bar">
-          <div>
-            <strong>Free Practice</strong>
-            <span>Open field with all 10 dynamic 5 kg game pieces</span>
-          </div>
-          <button id="btn-select-free" type="button" class="small-btn">Free Practice</button>
+        <div class="training-view-tabs" role="tablist" aria-label="Training Drawer Views">
+          <button type="button" class="filter-chip active" role="tab" aria-selected="true" data-training-tab="drills">My Drills</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-training-tab="leaderboard">Team Leaderboard</button>
         </div>
 
-        <div class="training-toolbar">
-          <div class="training-filters" id="training-filter-bar" role="group" aria-label="Filter drills by difficulty">
-            <button type="button" class="filter-chip active" data-filter="all">All (6)</button>
-            <button type="button" class="filter-chip" data-filter="beginner">Beginner</button>
-            <button type="button" class="filter-chip" data-filter="intermediate">Intermediate</button>
-            <button type="button" class="filter-chip" data-filter="advanced">Advanced</button>
+        <div id="training-view-drills">
+          <div class="training-free-bar">
+            <div>
+              <strong>Free Practice</strong>
+              <span>Open field with all 10 dynamic 5 kg game pieces</span>
+            </div>
+            <button id="btn-select-free" type="button" class="small-btn">Free Practice</button>
           </div>
-          <div class="training-toolbar-meta">
-            <span class="medal-summary" id="training-medal-summary">0/6 Medals</span>
-            <button id="btn-clear-pbs" type="button" class="small-btn danger-subtle hidden">Clear PBs</button>
+
+          <div class="training-toolbar">
+            <div class="training-filters" id="training-filter-bar" role="group" aria-label="Filter drills by difficulty">
+              <button type="button" class="filter-chip active" data-filter="all">All (6)</button>
+              <button type="button" class="filter-chip" data-filter="beginner">Beginner</button>
+              <button type="button" class="filter-chip" data-filter="intermediate">Intermediate</button>
+              <button type="button" class="filter-chip" data-filter="advanced">Advanced</button>
+            </div>
+            <div class="training-toolbar-meta">
+              <span class="medal-summary" id="training-medal-summary">0/6 Medals</span>
+              <button id="btn-clear-pbs" type="button" class="small-btn danger-subtle hidden">Clear PBs</button>
+            </div>
+          </div>
+
+          <div class="training-grid" id="training-scenario-grid"></div>
+          <div class="training-empty-state hidden" id="training-empty-state">
+            <p>No training drills match this filter.</p>
+            <button id="btn-reset-training-filter" type="button" class="small-btn">Show All Drills</button>
           </div>
         </div>
 
-        <div class="training-grid" id="training-scenario-grid"></div>
-        <div class="training-empty-state hidden" id="training-empty-state">
-          <p>No training drills match this filter.</p>
-          <button id="btn-reset-training-filter" type="button" class="small-btn">Show All Drills</button>
+        <div id="training-view-leaderboard" class="training-leaderboard-view hidden">
+          <div class="leaderboard-toolbar">
+            <label class="leaderboard-select-wrap">
+              <span>Ranking</span>
+              <select id="leaderboard-drill-select" class="match-select" aria-label="Leaderboard Drill Filter">
+                <option value="overall" selected>Overall Medal Standings</option>
+              </select>
+            </label>
+            <button id="btn-leaderboard-refresh" type="button" class="small-btn">Refresh</button>
+          </div>
+
+          <div class="admin-loading hidden" id="leaderboard-loading">
+            <span class="inline-spinner" aria-hidden="true"></span> Loading team leaderboard…
+          </div>
+
+          <div class="admin-error hidden" id="leaderboard-error" role="alert">
+            <span class="admin-error-text">Failed to load leaderboard.</span>
+            <button id="btn-leaderboard-retry" type="button" class="small-btn">Retry</button>
+          </div>
+
+          <div class="admin-empty hidden" id="leaderboard-offline">
+            Sign in to the team server to view and compete on the live Team Leaderboard.
+          </div>
+
+          <div class="admin-empty hidden" id="leaderboard-empty">
+            No team drill times recorded yet — complete a drill to claim #1!
+          </div>
+
+          <div class="admin-table-wrap hidden" id="leaderboard-table-wrap">
+            <table class="admin-table leaderboard-table">
+              <thead id="leaderboard-thead"></thead>
+              <tbody id="leaderboard-tbody"></tbody>
+            </table>
+          </div>
         </div>
       </aside>
     </div>
@@ -847,6 +923,7 @@
 
         <div class="admin-tabs" role="tablist">
           <button type="button" class="filter-chip active" role="tab" aria-selected="true" data-admin-tab="users">Users</button>
+          <button type="button" class="filter-chip" role="tab" aria-selected="false" data-admin-tab="progress">Driver Progress</button>
           <button type="button" class="filter-chip" role="tab" aria-selected="false" data-admin-tab="rooms">Live Rooms</button>
           <button type="button" class="filter-chip" role="tab" aria-selected="false" data-admin-tab="account">My Password</button>
         </div>
@@ -905,6 +982,46 @@
               <tbody id="admin-users-tbody"></tbody>
             </table>
             <div class="admin-empty hidden" id="admin-users-empty">No matching users found.</div>
+          </div>
+        </div>
+
+        <div class="admin-tab-panel hidden" id="admin-tab-progress">
+          <div class="admin-rooms-toolbar">
+            <span class="admin-rooms-meta" id="admin-progress-meta">0 drivers · 0 medals</span>
+            <button id="btn-admin-progress-refresh" type="button" class="small-btn">Refresh</button>
+          </div>
+
+          <div class="admin-search-row">
+            <input id="admin-progress-search" type="search" placeholder="Filter drivers by name or username…" aria-label="Filter drivers" />
+          </div>
+
+          <div class="admin-loading hidden" id="admin-progress-loading">
+            <span class="inline-spinner" aria-hidden="true"></span> Loading driver progress…
+          </div>
+
+          <div class="admin-error hidden" id="admin-progress-error" role="alert">
+            <span class="admin-error-text">Failed to load driver progress.</span>
+            <button id="btn-admin-progress-retry" type="button" class="small-btn">Retry</button>
+          </div>
+
+          <div class="admin-table-wrap">
+            <table class="admin-table progress-table">
+              <thead>
+                <tr>
+                  <th>Driver</th>
+                  <th>Medals</th>
+                  <th title="Figure-8 Swerve Slalom">Fig-8</th>
+                  <th title="Precision Bumper Docking">Dock</th>
+                  <th title="Field-Relative Orbit & Pirouette">Orbit</th>
+                  <th title="Game-Piece Delivery Cycle">Cycle</th>
+                  <th title="Defense Evasion Gauntlet">Defense</th>
+                  <th title="Far-Side Driver Station Challenge">Far POV</th>
+                  <th>Keybinds</th>
+                </tr>
+              </thead>
+              <tbody id="admin-progress-tbody"></tbody>
+            </table>
+            <div class="admin-empty hidden" id="admin-progress-empty">No matching drivers found.</div>
           </div>
         </div>
 

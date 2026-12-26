@@ -35,6 +35,8 @@ export interface DefenderLiveState {
 export interface PersonalBestRecord {
   bestTimeSec: number;
   medal: MedalTier;
+  attempts?: number;
+  updatedAt?: string;
 }
 
 export interface TrainingPieceInput {
@@ -107,6 +109,7 @@ function getDefaultStorage(): StorageLike | null {
  */
 export class TrainingManager {
   private storage: StorageLike | null;
+  private userScope = 'guest';
   private personalBests: Partial<Record<ScenarioId, PersonalBestRecord>> = {};
 
   private activeScenario: ScenarioDefinition | null = null;
@@ -142,10 +145,29 @@ export class TrainingManager {
     this.loadPersonalBests();
   }
 
+  private getScopedStorageKey(): string {
+    return `${PB_STORAGE_KEY}:${this.userScope}`;
+  }
+
+  public getUserScope(): string {
+    return this.userScope;
+  }
+
+  public setUserScope(userId: string | null): void {
+    const scope = userId && userId.trim() ? userId.trim() : 'guest';
+    this.userScope = scope;
+    this.personalBests = {};
+    this.isNewPersonalBest = false;
+    this.loadPersonalBests();
+  }
+
   private loadPersonalBests(): void {
     if (!this.storage) return;
     try {
-      const raw = this.storage.getItem(PB_STORAGE_KEY);
+      let raw = this.storage.getItem(this.getScopedStorageKey());
+      if (raw === null && this.userScope === 'guest') {
+        raw = this.storage.getItem(PB_STORAGE_KEY);
+      }
       if (!raw) return;
       const parsed = JSON.parse(raw) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
@@ -166,10 +188,17 @@ export class TrainingManager {
             rec.medal === 'gold' || rec.medal === 'silver' || rec.medal === 'bronze'
               ? rec.medal
               : 'none';
-          this.personalBests[k as ScenarioId] = {
+          const pb: PersonalBestRecord = {
             bestTimeSec: Number(rec.bestTimeSec.toFixed(3)),
             medal: validMedal,
           };
+          if (typeof rec.attempts === 'number' && Number.isInteger(rec.attempts) && rec.attempts > 0) {
+            pb.attempts = rec.attempts;
+          }
+          if (typeof rec.updatedAt === 'string' && rec.updatedAt.length > 0) {
+            pb.updatedAt = rec.updatedAt;
+          }
+          this.personalBests[k as ScenarioId] = pb;
         }
       }
     } catch {
@@ -180,10 +209,96 @@ export class TrainingManager {
   private savePersonalBests(): void {
     if (!this.storage) return;
     try {
-      this.storage.setItem(PB_STORAGE_KEY, JSON.stringify(this.personalBests));
+      this.storage.setItem(this.getScopedStorageKey(), JSON.stringify(this.personalBests));
     } catch {
       // Ignore storage quota or security errors
     }
+  }
+
+  /**
+   * Merges remote PBs from `sim_server` into local state keeping faster times.
+   * Returns `true` if local had any valid PB that was absent or strictly faster than remote.
+   */
+  public mergeRemotePBs(remotePBs: Record<string, PersonalBestRecord> | null | undefined): boolean {
+    let localHasFaster = false;
+    const validRemote = new Map<Exclude<ScenarioId, 'free'>, PersonalBestRecord>();
+
+    if (remotePBs && typeof remotePBs === 'object' && !Array.isArray(remotePBs)) {
+      for (const [k, v] of Object.entries(remotePBs)) {
+        if (FORBIDDEN_KEYS.has(k) || !SCENARIO_BY_ID.has(k as Exclude<ScenarioId, 'free'>)) {
+          continue;
+        }
+        if (
+          v &&
+          typeof v === 'object' &&
+          typeof v.bestTimeSec === 'number' &&
+          Number.isFinite(v.bestTimeSec) &&
+          v.bestTimeSec > 0 &&
+          v.bestTimeSec <= 86400
+        ) {
+          const validMedal: MedalTier =
+            v.medal === 'gold' || v.medal === 'silver' || v.medal === 'bronze' ? v.medal : 'none';
+          validRemote.set(k as Exclude<ScenarioId, 'free'>, {
+            bestTimeSec: Number(v.bestTimeSec.toFixed(3)),
+            medal: validMedal,
+            attempts:
+              typeof v.attempts === 'number' && Number.isInteger(v.attempts) && v.attempts > 0
+                ? v.attempts
+                : 1,
+            updatedAt: typeof v.updatedAt === 'string' ? v.updatedAt : new Date().toISOString(),
+          });
+        }
+      }
+    }
+
+    for (const [id, remote] of validRemote.entries()) {
+      const local = this.personalBests[id];
+      if (!local) {
+        this.personalBests[id] = { ...remote };
+      } else if (remote.bestTimeSec < local.bestTimeSec) {
+        this.personalBests[id] = {
+          bestTimeSec: remote.bestTimeSec,
+          medal: remote.medal,
+          attempts: Math.max(local.attempts ?? 1, remote.attempts ?? 1),
+          updatedAt: remote.updatedAt,
+        };
+      } else if (local.bestTimeSec < remote.bestTimeSec) {
+        localHasFaster = true;
+      }
+    }
+
+    for (const [id, local] of Object.entries(this.personalBests)) {
+      if (!local || id === 'free') continue;
+      if (!validRemote.has(id as Exclude<ScenarioId, 'free'>)) {
+        localHasFaster = true;
+      }
+    }
+
+    this.savePersonalBests();
+    return localHasFaster;
+  }
+
+  public exportPBs(): Record<
+    string,
+    { bestTimeSec: number; medal: MedalTier; attempts: number; updatedAt: string }
+  > {
+    const out: Record<
+      string,
+      { bestTimeSec: number; medal: MedalTier; attempts: number; updatedAt: string }
+    > = {};
+    const nowIso = new Date().toISOString();
+    for (const [id, rec] of Object.entries(this.personalBests)) {
+      if (!rec || id === 'free' || !SCENARIO_BY_ID.has(id as Exclude<ScenarioId, 'free'>)) {
+        continue;
+      }
+      out[id] = {
+        bestTimeSec: Number(rec.bestTimeSec.toFixed(3)),
+        medal: rec.medal,
+        attempts: rec.attempts ?? 1,
+        updatedAt: rec.updatedAt ?? nowIso,
+      };
+    }
+    return out;
   }
 
   public listScenarios(): ScenarioMetadata[] {
@@ -448,15 +563,24 @@ export class TrainingManager {
     this.medal = evaluateMedal(totalSec, def.medals);
 
     const prevPb = this.personalBests[def.id];
+    const nextAttempts = (prevPb?.attempts ?? 0) + 1;
+    const nowIso = new Date().toISOString();
     if (!prevPb || totalSec < prevPb.bestTimeSec) {
       this.isNewPersonalBest = true;
       this.personalBests[def.id] = {
         bestTimeSec: Number(totalSec.toFixed(3)),
         medal: this.medal,
+        attempts: nextAttempts,
+        updatedAt: nowIso,
       };
       this.savePersonalBests();
     } else {
       this.isNewPersonalBest = false;
+      this.personalBests[def.id] = {
+        ...prevPb,
+        attempts: nextAttempts,
+      };
+      this.savePersonalBests();
     }
   }
 

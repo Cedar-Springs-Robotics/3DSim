@@ -1,5 +1,6 @@
-import type { AuthClient } from '../core/authClient';
+import { ApiRequestError, type AuthClient } from '../core/authClient';
 import { CAMERA_PRESETS, DRIVE_MODE_LABELS } from '../core/constants';
+import { formatKeyCode } from '../core/controlBindings';
 import type { CustomAutonWaypoint } from '../core/customAuton';
 import type { ModalOverlayState } from '../core/inputManager';
 import type { PreferredSide } from '../core/multiplayerClient';
@@ -14,6 +15,7 @@ import type {
   DriveMode,
   GamepadCalibration,
   GhostStateSnapshot,
+  LeaderboardResponse,
   MatchPhase,
   MatchStateSnapshot,
   MultiplayerClientStateSnapshot,
@@ -30,9 +32,10 @@ import {
   type ScenarioId,
 } from '../training/scenarios';
 import type { TrainingStateSnapshot } from '../training/trainingManager';
-import { AdminModal } from './adminModal';
+import { AdminModal, type AdminTab } from './adminModal';
 import { AuthModal } from './authModal';
 import { AutonBuilderModal } from './autonBuilder';
+import { ControlsModal } from './controlsModal';
 import { isKeyboardFocused, trapFocusInContainer } from './focusTrap';
 import { GamepadCalibrationModal } from './gamepadModal';
 import { FieldMiniMap } from './minimap';
@@ -45,9 +48,11 @@ export interface HudSessionOptions {
   onServerBaseUrlChange?: (nextUrl: string) => void;
   onSignedOut?: () => void;
   onAuthenticated?: (user: AuthUserSnapshot | null) => void;
+  onClearPersonalBests?: () => void;
 }
 
 type TrainingFilter = 'all' | Lowercase<DifficultyTier>;
+type TrainingDrawerTab = 'drills' | 'leaderboard';
 
 const ONBOARDING_STORAGE_KEY = 'frc_sim_onboarding_dismissed';
 
@@ -141,6 +146,22 @@ export class HudController {
   // Training Drills HUD elements
   private trainingDrawerBtnEl!: HTMLButtonElement;
   private trainingDrawerBackdropEl!: HTMLElement;
+  private trainingSyncBadgeEl!: HTMLElement;
+  private trainingTabBtns: HTMLButtonElement[] = [];
+  private trainingDrillsViewEl!: HTMLElement;
+  private trainingLeaderboardViewEl!: HTMLElement;
+  private trainingDrawerTab: TrainingDrawerTab = 'drills';
+  private leaderboardDrillSelectEl!: HTMLSelectElement;
+  private leaderboardRefreshBtnEl!: HTMLButtonElement;
+  private leaderboardLoadingEl!: HTMLElement;
+  private leaderboardErrorEl!: HTMLElement;
+  private leaderboardRetryBtnEl!: HTMLButtonElement;
+  private leaderboardOfflineEl!: HTMLElement;
+  private leaderboardEmptyEl!: HTMLElement;
+  private leaderboardTableWrapEl!: HTMLElement;
+  private leaderboardTheadEl!: HTMLElement;
+  private leaderboardTbodyEl!: HTMLElement;
+  private leaderboardData: LeaderboardResponse | null = null;
   private trainingGridEl!: HTMLElement;
   private trainingEmptyEl!: HTMLElement;
   private trainingMedalSummaryEl!: HTMLElement;
@@ -219,6 +240,9 @@ export class HudController {
   private matchPanelSpeakerEl!: HTMLElement;
   private matchPanelAmpEl!: HTMLElement;
   private matchPanelTotalEl!: HTMLElement;
+  private actionIntakeBtnEl!: HTMLButtonElement;
+  private actionSpeakerBtnEl!: HTMLButtonElement;
+  private actionAmpBtnEl!: HTMLButtonElement;
   private controlsHintEl!: HTMLElement;
   private scoreToastEl!: HTMLElement;
   private matchPillEl!: HTMLElement;
@@ -243,6 +267,7 @@ export class HudController {
   private touchControls!: TouchControlsOverlay;
   private touchToggleBtnEl!: HTMLButtonElement;
   private gamepadModal!: GamepadCalibrationModal;
+  private controlsModal!: ControlsModal;
   private autonBuilderModal!: AutonBuilderModal;
   private onboardingCardEl!: HTMLElement;
 
@@ -345,6 +370,34 @@ export class HudController {
     // Bind Training Drills HUD & Drawer elements
     this.trainingDrawerBtnEl = document.getElementById('btn-training-drawer') as HTMLButtonElement;
     this.trainingDrawerBackdropEl = document.getElementById('training-drawer-backdrop')!;
+    this.trainingSyncBadgeEl = document.getElementById('training-sync-badge')!;
+    this.trainingTabBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[data-training-tab]'),
+    );
+    this.trainingDrillsViewEl = document.getElementById('training-view-drills')!;
+    this.trainingLeaderboardViewEl = document.getElementById('training-view-leaderboard')!;
+    this.leaderboardDrillSelectEl = document.getElementById(
+      'leaderboard-drill-select',
+    ) as HTMLSelectElement;
+    for (const def of TRAINING_SCENARIOS) {
+      const opt = document.createElement('option');
+      opt.value = def.id;
+      opt.textContent = `${def.order}. ${def.title}`;
+      this.leaderboardDrillSelectEl.appendChild(opt);
+    }
+    this.leaderboardRefreshBtnEl = document.getElementById(
+      'btn-leaderboard-refresh',
+    ) as HTMLButtonElement;
+    this.leaderboardLoadingEl = document.getElementById('leaderboard-loading')!;
+    this.leaderboardErrorEl = document.getElementById('leaderboard-error')!;
+    this.leaderboardRetryBtnEl = document.getElementById(
+      'btn-leaderboard-retry',
+    ) as HTMLButtonElement;
+    this.leaderboardOfflineEl = document.getElementById('leaderboard-offline')!;
+    this.leaderboardEmptyEl = document.getElementById('leaderboard-empty')!;
+    this.leaderboardTableWrapEl = document.getElementById('leaderboard-table-wrap')!;
+    this.leaderboardTheadEl = document.getElementById('leaderboard-thead')!;
+    this.leaderboardTbodyEl = document.getElementById('leaderboard-tbody')!;
     this.trainingGridEl = document.getElementById('training-scenario-grid')!;
     this.trainingEmptyEl = document.getElementById('training-empty-state')!;
     this.trainingMedalSummaryEl = document.getElementById('training-medal-summary')!;
@@ -405,6 +458,9 @@ export class HudController {
     this.matchPanelSpeakerEl = document.getElementById('match-panel-speaker')!;
     this.matchPanelAmpEl = document.getElementById('match-panel-amp')!;
     this.matchPanelTotalEl = document.getElementById('match-panel-total')!;
+    this.actionIntakeBtnEl = document.getElementById('btn-action-intake') as HTMLButtonElement;
+    this.actionSpeakerBtnEl = document.getElementById('btn-action-speaker') as HTMLButtonElement;
+    this.actionAmpBtnEl = document.getElementById('btn-action-amp') as HTMLButtonElement;
     this.controlsHintEl = document.getElementById('controls-hint')!;
     this.scoreToastEl = document.getElementById('score-toast')!;
 
@@ -463,6 +519,17 @@ export class HudController {
         },
       },
     );
+
+    // Customizable Keyboard & Controller Bindings Modal
+    this.controlsModal = new ControlsModal(document.getElementById('controls-modal-backdrop')!, {
+      getBindings: () => this.engine.input.getControlBindings(),
+      onReassign: (actionId, slot, value) => this.engine.input.setActionBinding(actionId, slot, value),
+      onResetDefaults: () => this.engine.input.resetControlBindings(),
+      onOpenChange: (open) => {
+        if (open) this.engine.input.clearPressedKeys();
+      },
+    });
+    this.refreshControlBindingHints();
 
     // Feature 5: Custom Autonomous Path Builder Modal
     this.autonBuilderModal = new AutonBuilderModal(
@@ -630,6 +697,40 @@ export class HudController {
     this.gamepadModal.setOpen(open);
   }
 
+  public openControlsModal(open: boolean): void {
+    this.controlsModal.setOpen(open);
+  }
+
+  public setSyncUsername(username: string | null): void {
+    this.controlsModal.setSyncUsername(username);
+    const clean = username && username.trim() ? username.trim() : null;
+    if (clean) {
+      this.trainingSyncBadgeEl.textContent = `Synced to @${clean}`;
+      this.trainingSyncBadgeEl.className = 'sync-pill synced';
+    } else {
+      this.trainingSyncBadgeEl.textContent = 'Saved locally';
+      this.trainingSyncBadgeEl.className = 'sync-pill local';
+    }
+  }
+
+  public refreshControlBindingHints(): void {
+    const b = this.engine.input.getControlBindings();
+    const fmt = (code: string | null) => (code ? ` (${formatKeyCode(code)})` : '');
+    this.actionIntakeBtnEl.textContent = `Intake${fmt(b.intake.key)}`;
+    this.actionSpeakerBtnEl.textContent = `Speaker${fmt(b.shootSpeaker.key)}`;
+    this.actionAmpBtnEl.textContent = `Amp${fmt(b.scoreAmp.key)}`;
+    this.controlsModal.render();
+    this.renderControlsLegend(this.engine.input.getDriveMode(), true);
+  }
+
+  public syncGamepadModalFromInput(): void {
+    this.gamepadModal.syncControlsFromCalibration(this.engine.input.getGamepadCalibration());
+  }
+
+  public forceRefreshTrainingDrawer(): void {
+    this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+  }
+
   public openAutonBuilder(open: boolean): void {
     this.autonBuilderModal.setOpen(open);
   }
@@ -685,7 +786,7 @@ export class HudController {
     }
   }
 
-  public openAdminConsole(tab: 'users' | 'rooms' | 'account' = 'users'): void {
+  public openAdminConsole(tab: AdminTab = 'users'): void {
     if (!this.adminModal) return;
     this.engine.input.clearPressedKeys();
     this.adminModal.open(tab);
@@ -714,10 +815,12 @@ export class HudController {
     if (!this.sessionOptions) return;
     this.sessionOptions.authClient.clearLocalSession();
     this.renderAccountBar(null);
+    this.setSyncUsername(null);
     this.adminModal?.close();
     this.multiplayerModal?.close();
     this.engine.input.clearAllOverrides();
     this.engine.input.clearPressedKeys();
+    this.sessionOptions.onSignedOut?.();
     this.authModal?.openLogin('', reason);
   }
 
@@ -726,6 +829,7 @@ export class HudController {
     this.listenerAbort.abort();
     this.touchControls.dispose();
     this.gamepadModal.dispose();
+    this.controlsModal.dispose();
     this.autonBuilderModal.dispose();
     this.authModal?.dispose();
     this.adminModal?.dispose();
@@ -746,6 +850,7 @@ export class HudController {
     if (this.adminModal?.isOpen()) return 'admin';
     if (this.multiplayerModal?.isOpen()) return 'multiplayer';
     if (this.matchCompleteOpen) return 'match-complete';
+    if (this.controlsModal?.isOpen()) return 'controls';
     if (this.gamepadModal?.isOpen()) return 'gamepad';
     if (this.autonBuilderModal?.isOpen()) return 'auton';
     if (this.trainingDrawerOpen) return 'training';
@@ -1049,7 +1154,12 @@ export class HudController {
       { signal },
     );
 
-    // Gamepad Calibration & Custom Auto Builder launchers inside Match Panel
+    // Key & Controller Binds, Gamepad Calibration & Custom Auto Builder launchers
+    document.getElementById('btn-open-controls')?.addEventListener(
+      'click',
+      () => this.openControlsModal(true),
+      { signal },
+    );
     document.getElementById('btn-open-gamepad')?.addEventListener(
       'click',
       () => this.openGamepadModal(true),
@@ -1121,6 +1231,33 @@ export class HudController {
       },
       { signal },
     );
+    for (const btn of this.trainingTabBtns) {
+      btn.addEventListener(
+        'click',
+        () => {
+          const tab = btn.dataset.trainingTab as TrainingDrawerTab;
+          if (tab === 'drills' || tab === 'leaderboard') {
+            this.selectTrainingDrawerTab(tab);
+          }
+        },
+        { signal },
+      );
+    }
+    this.leaderboardDrillSelectEl.addEventListener(
+      'change',
+      () => this.renderLeaderboardTable(),
+      { signal },
+    );
+    this.leaderboardRefreshBtnEl.addEventListener(
+      'click',
+      () => void this.loadTeamLeaderboard(),
+      { signal },
+    );
+    this.leaderboardRetryBtnEl.addEventListener(
+      'click',
+      () => void this.loadTeamLeaderboard(),
+      { signal },
+    );
     document.getElementById('btn-select-free')!.addEventListener(
       'click',
       () => {
@@ -1164,6 +1301,7 @@ export class HudController {
           () => {
             this.engine.training.clearPersonalBests();
             this.engine.ghostRecorder.clearAll();
+            this.sessionOptions?.onClearPersonalBests?.();
             this.renderTrainingDrawer(this.engine.getScenarioState(), true);
             this.showScoreToast('PERSONAL BESTS CLEARED');
           },
@@ -1532,6 +1670,9 @@ export class HudController {
       this.restoreFocusOnDrawerClose = isKeyboardFocused(activeEl);
       this.engine.input.clearPressedKeys();
       this.renderTrainingDrawer(this.engine.getScenarioState(), true);
+      if (this.trainingDrawerTab === 'leaderboard') {
+        void this.loadTeamLeaderboard();
+      }
       const closeBtn = document.getElementById('btn-training-drawer-close') as HTMLButtonElement | null;
       closeBtn?.focus();
     } else if (!open && wasOpen) {
@@ -1633,6 +1774,10 @@ export class HudController {
       this.closeMatchCompleteOverlay();
       return;
     }
+    if (this.controlsModal.isOpen()) {
+      this.controlsModal.handleEscape();
+      return;
+    }
     if (this.gamepadModal.isOpen()) {
       this.gamepadModal.setOpen(false);
       return;
@@ -1662,9 +1807,12 @@ export class HudController {
     }
   }
 
-  private renderControlsLegend(mode: DriveMode): void {
-    if (this.lastLegendDriveMode === mode) return;
+  private renderControlsLegend(mode: DriveMode, force = false): void {
+    if (!force && this.lastLegendDriveMode === mode) return;
     this.lastLegendDriveMode = mode;
+
+    const b = this.engine.input.getControlBindings();
+    const k = (code: string | null) => (code ? formatKeyCode(code) : null);
 
     this.controlsHintEl.textContent = '';
     const appendHintParts = (parts: Array<string | { kbd: string }>) => {
@@ -1679,32 +1827,64 @@ export class HudController {
       }
     };
 
+    const actionHints: Array<string | { kbd: string }> = [];
+    const addAction = (code: string | null, label: string) => {
+      const text = k(code);
+      if (!text) return;
+      actionHints.push(' · ', { kbd: text }, ` ${label}`);
+    };
+
     if (mode === 'tank') {
       appendHintParts([
         { kbd: 'W' }, '/', { kbd: 'S' }, ' Left Track · ',
-        { kbd: '↑' }, '/', { kbd: '↓' }, ' or ', { kbd: 'I' }, '/', { kbd: 'K' }, ' Right Track · ',
-        { kbd: 'Shift' }, ' Slow · ', { kbd: 'G' }, ' Mode · ', { kbd: 'N' }, ' Map · ',
-        { kbd: 'Z' }, ' Intake · ', { kbd: 'X' }, ' Speaker · ', { kbd: 'C' }, ' Amp · ',
-        { kbd: 'Space' }, ' Smart · ', { kbd: 'B' }, ' Config · ', { kbd: 'M' }, ' Match',
+        { kbd: '↑' }, '/', { kbd: '↓' }, ' or ', { kbd: 'I' }, '/', { kbd: 'K' }, ' Right Track',
       ]);
+      addAction(b.precisionSlow.key, 'Slow');
+      addAction(b.cycleDriveMode.key, 'Mode');
+      addAction(b.toggleMiniMap.key, 'Map');
+      addAction(b.intake.key, 'Intake');
+      addAction(b.shootSpeaker.key, 'Speaker');
+      addAction(b.scoreAmp.key, 'Amp');
+      addAction(b.smartAction.key, 'Smart');
+      addAction(b.toggleBotConfig.key, 'Config');
+      addAction(b.toggleMatch.key, 'Match');
+      appendHintParts(actionHints);
     } else if (mode === 'arcade') {
       appendHintParts([
         { kbd: 'W' }, '/', { kbd: 'S' }, ' Throttle · ',
-        { kbd: 'A' }, '/', { kbd: 'D' }, ' Turn (0° Swerve) · ',
-        { kbd: 'Shift' }, ' Slow · ', { kbd: 'G' }, ' Mode · ', { kbd: 'N' }, ' Map · ',
-        { kbd: 'Z' }, ' Intake · ', { kbd: 'X' }, ' Speaker · ', { kbd: 'C' }, ' Amp · ',
-        { kbd: 'Space' }, ' Smart · ', { kbd: 'B' }, ' Config · ', { kbd: 'M' }, ' Match',
+        { kbd: 'A' }, '/', { kbd: 'D' }, ' Turn (0° Swerve)',
       ]);
+      addAction(b.precisionSlow.key, 'Slow');
+      addAction(b.cycleDriveMode.key, 'Mode');
+      addAction(b.toggleMiniMap.key, 'Map');
+      addAction(b.intake.key, 'Intake');
+      addAction(b.shootSpeaker.key, 'Speaker');
+      addAction(b.scoreAmp.key, 'Amp');
+      addAction(b.smartAction.key, 'Smart');
+      addAction(b.toggleBotConfig.key, 'Config');
+      addAction(b.toggleMatch.key, 'Match');
+      appendHintParts(actionHints);
     } else {
       appendHintParts([
         { kbd: 'W' }, { kbd: 'A' }, { kbd: 'S' }, { kbd: 'D' }, ' Drive · ',
-        { kbd: 'Q' }, { kbd: 'E' }, ' Rotate · ',
-        { kbd: 'G' }, ' Mode · ', { kbd: 'N' }, ' Map · ',
-        { kbd: 'Z' }, ' Intake · ', { kbd: 'X' }, ' Speaker · ', { kbd: 'C' }, ' Amp · ',
-        { kbd: 'Space' }, ' Smart · ', { kbd: 'B' }, ' Config · ', { kbd: 'M' }, ' Match · ',
-        { kbd: 'T' }, ' Drills · ',
-        { kbd: '1' }, '–', { kbd: '6' }, '/', { kbd: 'R' }, '/', { kbd: '0' }, ' Cams',
+        { kbd: 'Q' }, { kbd: 'E' }, ' Rotate',
       ]);
+      addAction(b.cycleDriveMode.key, 'Mode');
+      addAction(b.toggleMiniMap.key, 'Map');
+      addAction(b.intake.key, 'Intake');
+      addAction(b.shootSpeaker.key, 'Speaker');
+      addAction(b.scoreAmp.key, 'Amp');
+      addAction(b.smartAction.key, 'Smart');
+      addAction(b.toggleBotConfig.key, 'Config');
+      addAction(b.toggleMatch.key, 'Match');
+      addAction(b.toggleTraining.key, 'Drills');
+      const camRobot = k(b.cameraRobot.key);
+      const camOverhead = k(b.cameraOverhead.key);
+      actionHints.push(' · ', { kbd: '1' }, '–', { kbd: '6' });
+      if (camRobot) actionHints.push('/', { kbd: camRobot });
+      if (camOverhead) actionHints.push('/', { kbd: camOverhead });
+      actionHints.push(' Cams');
+      appendHintParts(actionHints);
     }
   }
 
@@ -1817,6 +1997,166 @@ export class HudController {
       default:
         return 'COMPLETE';
     }
+  }
+
+  private selectTrainingDrawerTab(tab: TrainingDrawerTab): void {
+    this.trainingDrawerTab = tab;
+    for (const btn of this.trainingTabBtns) {
+      const active = btn.dataset.trainingTab === tab;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    this.trainingDrillsViewEl.classList.toggle('hidden', tab !== 'drills');
+    this.trainingLeaderboardViewEl.classList.toggle('hidden', tab !== 'leaderboard');
+    if (tab === 'leaderboard') {
+      void this.loadTeamLeaderboard();
+    }
+  }
+
+  private async loadTeamLeaderboard(): Promise<void> {
+    this.leaderboardErrorEl.classList.add('hidden');
+    this.leaderboardEmptyEl.classList.add('hidden');
+    this.leaderboardOfflineEl.classList.add('hidden');
+    this.leaderboardTableWrapEl.classList.add('hidden');
+
+    const serverEnabled = this.sessionOptions?.isServerEnabled() ?? false;
+    const authClient = this.sessionOptions?.authClient;
+    if (!serverEnabled || !authClient || (authClient.isAuthEnabled() && !authClient.getUser())) {
+      this.leaderboardOfflineEl.classList.remove('hidden');
+      return;
+    }
+
+    this.leaderboardLoadingEl.classList.remove('hidden');
+    this.leaderboardRefreshBtnEl.disabled = true;
+    try {
+      this.leaderboardData = await authClient.fetchLeaderboard();
+      this.renderLeaderboardTable();
+    } catch (err) {
+      const msg =
+        err instanceof ApiRequestError ? err.message : 'Could not load team leaderboard.';
+      this.leaderboardErrorEl.querySelector('.admin-error-text')!.textContent = msg;
+      this.leaderboardErrorEl.classList.remove('hidden');
+    } finally {
+      this.leaderboardLoadingEl.classList.add('hidden');
+      this.leaderboardRefreshBtnEl.disabled = false;
+    }
+  }
+
+  private renderLeaderboardTable(): void {
+    if (!this.leaderboardData) return;
+    const selected = this.leaderboardDrillSelectEl.value;
+    const currentUserId = this.sessionOptions?.authClient.getUser()?.id ?? null;
+
+    this.leaderboardTheadEl.textContent = '';
+    this.leaderboardTbodyEl.textContent = '';
+    this.leaderboardEmptyEl.classList.add('hidden');
+
+    if (selected === 'overall') {
+      const rows = this.leaderboardData.overall ?? [];
+      if (rows.length === 0) {
+        this.leaderboardTableWrapEl.classList.add('hidden');
+        this.leaderboardEmptyEl.classList.remove('hidden');
+        return;
+      }
+
+      const headTr = document.createElement('tr');
+      for (const col of ['#', 'Driver', 'Medals', 'Drills', 'Best Sum']) {
+        const th = document.createElement('th');
+        th.textContent = col;
+        headTr.appendChild(th);
+      }
+      this.leaderboardTheadEl.appendChild(headTr);
+
+      rows.forEach((entry, idx) => {
+        const tr = document.createElement('tr');
+        if (currentUserId && entry.userId === currentUserId) {
+          tr.className = 'leaderboard-row-me';
+        }
+
+        const tdRank = document.createElement('td');
+        tdRank.className = 'admin-cell-mono';
+        tdRank.textContent = `#${idx + 1}`;
+
+        const tdDriver = document.createElement('td');
+        const strong = document.createElement('strong');
+        strong.textContent = entry.displayName || entry.username;
+        const sub = document.createElement('div');
+        sub.className = 'admin-cell-sub';
+        sub.textContent = `@${entry.username}`;
+        tdDriver.append(strong, sub);
+
+        const tdMedals = document.createElement('td');
+        tdMedals.className = 'admin-cell-mono';
+        tdMedals.textContent = `${entry.medalsTotal} · 🥇${entry.goldCount} 🥈${entry.silverCount} 🥉${entry.bronzeCount}`;
+
+        const tdDrills = document.createElement('td');
+        tdDrills.className = 'admin-cell-mono';
+        tdDrills.textContent = `${entry.completedDrills}/${TRAINING_SCENARIOS.length}`;
+
+        const tdTime = document.createElement('td');
+        tdTime.className = 'admin-cell-mono';
+        tdTime.textContent = entry.completedDrills > 0 ? `${entry.totalBestTimeSec.toFixed(2)}s` : '—';
+
+        tr.append(tdRank, tdDriver, tdMedals, tdDrills, tdTime);
+        this.leaderboardTbodyEl.appendChild(tr);
+      });
+
+      this.leaderboardTableWrapEl.classList.remove('hidden');
+      return;
+    }
+
+    const entries = this.leaderboardData.scenarios?.[selected] ?? [];
+    if (entries.length === 0) {
+      this.leaderboardTableWrapEl.classList.add('hidden');
+      this.leaderboardEmptyEl.classList.remove('hidden');
+      return;
+    }
+
+    const headTr = document.createElement('tr');
+    for (const col of ['#', 'Driver', 'Best Time', 'Medal', 'Runs']) {
+      const th = document.createElement('th');
+      th.textContent = col;
+      headTr.appendChild(th);
+    }
+    this.leaderboardTheadEl.appendChild(headTr);
+
+    entries.forEach((entry, idx) => {
+      const tr = document.createElement('tr');
+      if (currentUserId && entry.userId === currentUserId) {
+        tr.className = 'leaderboard-row-me';
+      }
+
+      const tdRank = document.createElement('td');
+      tdRank.className = 'admin-cell-mono';
+      tdRank.textContent = `#${idx + 1}`;
+
+      const tdDriver = document.createElement('td');
+      const strong = document.createElement('strong');
+      strong.textContent = entry.displayName || entry.username;
+      const sub = document.createElement('div');
+      sub.className = 'admin-cell-sub';
+      sub.textContent = `@${entry.username}`;
+      tdDriver.append(strong, sub);
+
+      const tdTime = document.createElement('td');
+      tdTime.className = 'admin-cell-mono';
+      tdTime.textContent = `${entry.bestTimeSec.toFixed(2)}s`;
+
+      const tdMedal = document.createElement('td');
+      const badge = document.createElement('span');
+      badge.className = `progress-time-pill medal-${entry.medal}`;
+      badge.textContent = this.medalDisplayText(entry.medal);
+      tdMedal.appendChild(badge);
+
+      const tdRuns = document.createElement('td');
+      tdRuns.className = 'admin-cell-mono';
+      tdRuns.textContent = String(entry.attempts ?? 1);
+
+      tr.append(tdRank, tdDriver, tdTime, tdMedal, tdRuns);
+      this.leaderboardTbodyEl.appendChild(tr);
+    });
+
+    this.leaderboardTableWrapEl.classList.remove('hidden');
   }
 
   private renderTrainingDrawer(training: TrainingStateSnapshot, force = false): void {

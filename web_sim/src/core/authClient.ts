@@ -1,4 +1,14 @@
-import type { AuthUserSnapshot, MultiplayerRoomSummary, UserRole } from './types';
+import type { MedalTier } from '../training/scenarios';
+import type {
+  AdminDriverProgress,
+  AuthUserSnapshot,
+  LeaderboardResponse,
+  MultiplayerRoomSummary,
+  TrainingPBRecord,
+  UserPreferences,
+  UserProfileData,
+  UserRole,
+} from './types';
 
 const TOKEN_STORAGE_KEY = 'frc_sim_auth_token_v1';
 const STATIC_GATE_STORAGE_KEY = 'frc_sim_static_pass_ok_v1';
@@ -224,6 +234,60 @@ export class AuthClient {
     return res.rooms;
   }
 
+  // ---- Per-User Profile, Training PBs & Leaderboard API ----
+
+  public async fetchProfile(): Promise<UserProfileData> {
+    const res = await this.requestJson<{ profile: UserProfileData }>('GET', '/api/profile');
+    return res.profile;
+  }
+
+  public async savePreferences(preferences: UserPreferences): Promise<UserProfileData> {
+    const res = await this.requestJson<{ profile: UserProfileData }>(
+      'PUT',
+      '/api/profile/preferences',
+      { preferences },
+    );
+    return res.profile;
+  }
+
+  public async recordTrainingPB(record: {
+    scenarioId: string;
+    bestTimeSec: number;
+    medal: MedalTier;
+    attempts?: number;
+    updatedAt?: string;
+  }): Promise<UserProfileData> {
+    const res = await this.requestJson<{ profile: UserProfileData }>(
+      'POST',
+      '/api/profile/training',
+      record,
+    );
+    return res.profile;
+  }
+
+  public async syncTrainingPBs(
+    trainingPBs: Record<string, Partial<TrainingPBRecord>>,
+  ): Promise<UserProfileData> {
+    const res = await this.requestJson<{ profile: UserProfileData }>(
+      'POST',
+      '/api/profile/training',
+      { trainingPBs },
+    );
+    return res.profile;
+  }
+
+  public async clearTrainingPBs(): Promise<UserProfileData> {
+    const res = await this.requestJson<{ profile: UserProfileData }>(
+      'DELETE',
+      '/api/profile/training',
+    );
+    return res.profile;
+  }
+
+  public async fetchLeaderboard(): Promise<LeaderboardResponse> {
+    return this.requestJson<LeaderboardResponse>('GET', '/api/leaderboard');
+  }
+
   // ---- Admin API ----
 
   public async adminListUsers(): Promise<AuthUserSnapshot[]> {
@@ -274,5 +338,13 @@ export class AuthClient {
       'DELETE',
       `/api/admin/rooms/${encodeURIComponent(code)}`,
     );
+  }
+
+  public async adminListProgress(): Promise<AdminDriverProgress[]> {
+    const res = await this.requestJson<{ drivers: AdminDriverProgress[] }>(
+      'GET',
+      '/api/admin/progress',
+    );
+    return res.drivers;
   }
 }
