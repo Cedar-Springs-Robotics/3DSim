@@ -953,8 +953,9 @@ button:disabled {
 }
 
 .scenario-wr-holder {
+  font-family: var(--font-mono);
   color: #e2e8f0;
-  font-weight: 600;
+  font-weight: 700;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

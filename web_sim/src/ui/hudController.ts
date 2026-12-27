@@ -2272,9 +2272,9 @@ export class HudController {
         const wrHolder = document.createElement('span');
         wrHolder.className = 'scenario-wr-holder';
         if (wr) {
-          const holderName = wr.displayName || `@${wr.username}`;
-          wrHolder.textContent = isSelfWr ? `${holderName} (You)` : holderName;
-          wrHolder.title = `World Record held by ${holderName} (@${wr.username}) — ${wr.bestTimeSec.toFixed(2)}s`;
+          const holderUsername = `@${wr.username}`;
+          wrHolder.textContent = isSelfWr ? `${holderUsername} (You)` : holderUsername;
+          wrHolder.title = `World Record held by ${wr.displayName || wr.username} (${holderUsername}) — ${wr.bestTimeSec.toFixed(2)}s`;
         } else {
           wrHolder.textContent = 'Set the first record!';
         }
